@@ -1,0 +1,334 @@
+"""竞价选股策略: 结构化条件 (字段 + 运算符 + 值, 多条 AND), 不执行任意表达式。
+
+策略结构::
+
+    {
+      "id": "preset_standard", "name": "标准强势异动", "description": "...",
+      "preset": true,
+      "base": {"exclude_st": true, "valid_trade": true,
+               "float_cap": {"enabled": true, "min": 2e9, "max": 2e10},
+               "exclude_star_bj": true},
+      "conditions": [{"field": "auction_pct", "op": "between", "value": 2, "value2": 7.5}],
+      "sort": {"field": "auction_yesterday_ratio_pct", "desc": true},
+      "limit": null
+    }
+
+``compile_strategy`` 把策略编译为逐行谓词, 扫描时可对每个返回批次直接过滤
+(边取边筛), 全部返回后只对命中行排序。
+"""
+from __future__ import annotations
+
+import copy
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from .fields import FIELD_TYPES, to_float
+
+NUMERIC_OPS = ("gt", "gte", "lt", "lte", "eq", "ne", "between")
+STRING_OPS = ("eq", "ne", "contains", "not_contains", "startswith", "not_startswith")
+OP_LABELS = {
+    "gt": ">", "gte": "≥", "lt": "<", "lte": "≤", "eq": "=", "ne": "≠",
+    "between": "介于", "contains": "包含", "not_contains": "不包含",
+    "startswith": "开头是", "not_startswith": "开头不是",
+}
+MAX_CONDITIONS = 40
+MAX_NAME_LEN = 40
+MAX_DESC_LEN = 300
+MAX_STR_VALUE_LEN = 40
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+DEFAULT_STRATEGY_ID = "preset_standard"
+
+_DEFAULT_BASE: dict[str, Any] = {
+    "exclude_st": True,
+    "valid_trade": True,
+    "float_cap": {"enabled": True, "min": 2_000_000_000.0, "max": 20_000_000_000.0},
+    "exclude_star_bj": True,
+}
+
+
+def _cond(field: str, op: str, value: Any, value2: Any = None) -> dict[str, Any]:
+    out: dict[str, Any] = {"field": field, "op": op, "value": value}
+    if value2 is not None:
+        out["value2"] = value2
+    return out
+
+
+PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "preset_standard",
+        "name": "标准强势异动",
+        "description": "默认推荐。竞价温和高开、放量、换手适中。",
+        "preset": True,
+        "base": copy.deepcopy(_DEFAULT_BASE),
+        "conditions": [
+            _cond("auction_pct", "between", 2.0, 7.5),
+            _cond("auction_amount", "gte", 15_000_000.0),
+            _cond("auction_yesterday_ratio_pct", "between", 5.0, 25.0),
+            _cond("auction_volume_ratio", "gte", 2.5),
+            _cond("auction_turnover_pct", "between", 0.3, 3.0),
+        ],
+        "sort": {"field": "auction_yesterday_ratio_pct", "desc": True},
+        "limit": None,
+    },
+    {
+        "id": "preset_relay",
+        "name": "超强抢筹接力",
+        "description": "一进二 / 龙头加速。要求竞价有买盘未匹配余量。",
+        "preset": True,
+        "base": copy.deepcopy(_DEFAULT_BASE),
+        "conditions": [
+            _cond("auction_pct", "between", 4.0, 8.5),
+            _cond("auction_amount", "gte", 30_000_000.0),
+            _cond("auction_yesterday_ratio_pct", "between", 10.0, 35.0),
+            _cond("auction_volume_ratio", "gte", 4.0),
+            _cond("auction_turnover_pct", "between", 0.8, 5.0),
+            _cond("auction_unmatched", "gt", 0.0),
+        ],
+        "sort": {"field": "unmatched_amount", "desc": True},
+        "limit": None,
+    },
+    {
+        "id": "preset_dip",
+        "name": "温和低吸潜伏",
+        "description": "趋势突破 / 首阳。小幅高开、温和放量。",
+        "preset": True,
+        "base": copy.deepcopy(_DEFAULT_BASE),
+        "conditions": [
+            _cond("auction_pct", "between", 1.0, 4.0),
+            _cond("auction_amount", "gte", 20_000_000.0),
+            _cond("auction_yesterday_ratio_pct", "between", 3.0, 12.0),
+            _cond("auction_volume_ratio", "between", 1.5, 5.0),
+            _cond("auction_turnover_pct", "between", 0.2, 1.5),
+        ],
+        "sort": {"field": "auction_amount", "desc": True},
+        "limit": None,
+    },
+)
+PRESET_IDS = frozenset(p["id"] for p in PRESETS)
+
+
+def preset_by_id(strategy_id: str) -> dict[str, Any] | None:
+    for p in PRESETS:
+        if p["id"] == strategy_id:
+            return copy.deepcopy(p)
+    return None
+
+
+def default_strategies() -> list[dict[str, Any]]:
+    return [copy.deepcopy(p) for p in PRESETS]
+
+
+# ---------------------------------------------------------------- 校验
+
+def _num(value: Any, label: str) -> float:
+    num = to_float(value)
+    if num is None:
+        raise ValueError(f"{label} 需要有效数字")
+    return num
+
+
+def _validate_condition(raw: Any, idx: int) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise ValueError(f"第 {idx} 条条件格式无效")
+    field = raw.get("field")
+    op = raw.get("op")
+    dtype = FIELD_TYPES.get(field) if isinstance(field, str) else None
+    if dtype is None:
+        raise ValueError(f"第 {idx} 条条件字段无效: {field!r}")
+    label = f"第 {idx} 条条件"
+    if dtype == "float":
+        if op not in NUMERIC_OPS:
+            raise ValueError(f"{label}: 数值字段不支持运算符 {op!r}")
+        out: dict[str, Any] = {"field": field, "op": op, "value": _num(raw.get("value"), label)}
+        if op == "between":
+            hi = _num(raw.get("value2"), label)
+            lo = out["value"]
+            if hi < lo:
+                raise ValueError(f"{label}: 区间上限不能小于下限")
+            out["value2"] = hi
+        return out
+    if op not in STRING_OPS:
+        raise ValueError(f"{label}: 文本字段不支持运算符 {op!r}")
+    value = raw.get("value")
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_STR_VALUE_LEN:
+        raise ValueError(f"{label}: 文本值需为 1~{MAX_STR_VALUE_LEN} 个字符")
+    return {"field": field, "op": op, "value": value.strip()}
+
+
+def _validate_base(raw: Any) -> dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    cap_raw = raw.get("float_cap") if isinstance(raw.get("float_cap"), dict) else {}
+    cap_enabled = bool(cap_raw.get("enabled", False))
+    cap_min = to_float(cap_raw.get("min"))
+    cap_max = to_float(cap_raw.get("max"))
+    if cap_enabled:
+        if cap_min is None and cap_max is None:
+            raise ValueError("流通市值区间至少填写一端")
+        if cap_min is not None and cap_max is not None and cap_max < cap_min:
+            raise ValueError("流通市值上限不能小于下限")
+    return {
+        "exclude_st": bool(raw.get("exclude_st", False)),
+        "valid_trade": bool(raw.get("valid_trade", False)),
+        "float_cap": {"enabled": cap_enabled, "min": cap_min, "max": cap_max},
+        "exclude_star_bj": bool(raw.get("exclude_star_bj", False)),
+    }
+
+
+def validate_strategy(raw: Any, *, strategy_id: str | None = None) -> dict[str, Any]:
+    """校验并规范化策略; 非法输入抛 ValueError (文案可直接展示)。"""
+    if not isinstance(raw, dict):
+        raise ValueError("策略格式无效")
+    sid = strategy_id if strategy_id is not None else raw.get("id")
+    if not isinstance(sid, str) or not _ID_RE.fullmatch(sid):
+        raise ValueError("策略 ID 只能包含小写字母、数字、下划线和连字符")
+    name = raw.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_NAME_LEN:
+        raise ValueError(f"策略名称需为 1~{MAX_NAME_LEN} 个字符")
+    desc = raw.get("description") or ""
+    if not isinstance(desc, str) or len(desc) > MAX_DESC_LEN:
+        raise ValueError(f"策略说明不能超过 {MAX_DESC_LEN} 个字符")
+    conds_raw = raw.get("conditions") or []
+    if not isinstance(conds_raw, list) or len(conds_raw) > MAX_CONDITIONS:
+        raise ValueError(f"条件最多 {MAX_CONDITIONS} 条")
+    conditions = [_validate_condition(c, i + 1) for i, c in enumerate(conds_raw)]
+    sort_raw = raw.get("sort") if isinstance(raw.get("sort"), dict) else {}
+    sort_field = sort_raw.get("field") or "auction_pct"
+    if FIELD_TYPES.get(sort_field) != "float":
+        raise ValueError(f"排序字段无效: {sort_field!r}")
+    limit = raw.get("limit")
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500
+    ):
+        raise ValueError("最多出票数需为 1~500 的整数, 或留空不限")
+    return {
+        "id": sid,
+        "name": name.strip(),
+        "description": desc.strip(),
+        "preset": sid in PRESET_IDS,
+        "base": _validate_base(raw.get("base")),
+        "conditions": conditions,
+        "sort": {"field": sort_field, "desc": bool(sort_raw.get("desc", True))},
+        "limit": limit,
+    }
+
+
+# ---------------------------------------------------------------- 执行
+
+Predicate = Callable[[dict[str, Any]], bool]
+
+
+def _numeric_pred(field: str, op: str, v: float, v2: float | None) -> Predicate:
+    def pred(row: dict[str, Any]) -> bool:
+        x = row.get(field)
+        if x is None:
+            return False
+        if op == "gt":
+            return x > v
+        if op == "gte":
+            return x >= v
+        if op == "lt":
+            return x < v
+        if op == "lte":
+            return x <= v
+        if op == "eq":
+            return x == v
+        if op == "ne":
+            return x != v
+        return v <= x <= v2  # between, 闭区间
+    return pred
+
+
+def _string_pred(field: str, op: str, v: str) -> Predicate:
+    def pred(row: dict[str, Any]) -> bool:
+        x = row.get(field)
+        if not isinstance(x, str):
+            return False
+        if op == "eq":
+            return x == v
+        if op == "ne":
+            return x != v
+        if op == "contains":
+            return v in x
+        if op == "not_contains":
+            return v not in x
+        if op == "startswith":
+            return x.startswith(v)
+        return not x.startswith(v)
+    return pred
+
+
+def _is_star_or_bj(row: dict[str, Any]) -> bool:
+    """科创板 (688/689) 与北交所 (.BJ 或 4/8/92 开头)。"""
+    ticker = str(row.get("ticker") or "")
+    thscode = str(row.get("thscode") or "")
+    return (
+        ticker.startswith(("688", "689", "4", "8", "92"))
+        or thscode.endswith(".BJ")
+    )
+
+
+def _base_preds(base: dict[str, Any]) -> list[Predicate]:
+    preds: list[Predicate] = []
+    if base.get("exclude_st"):
+        preds.append(lambda r: "ST" not in str(r.get("name") or "").upper())
+    if base.get("valid_trade"):
+        preds.append(
+            lambda r: (r.get("auction_price") or 0) > 0 and (r.get("auction_volume") or 0) > 0
+        )
+    cap = base.get("float_cap") or {}
+    if cap.get("enabled"):
+        lo, hi = cap.get("min"), cap.get("max")
+
+        def cap_pred(r: dict[str, Any]) -> bool:
+            x = r.get("float_market_cap")
+            if x is None:
+                return False
+            return (lo is None or x >= lo) and (hi is None or x <= hi)
+        preds.append(cap_pred)
+    if base.get("exclude_star_bj"):
+        preds.append(lambda r: not _is_star_or_bj(r))
+    return preds
+
+
+@dataclass(frozen=True)
+class CompiledStrategy:
+    strategy: dict[str, Any]
+    predicates: tuple[Predicate, ...]
+
+    def match(self, row: dict[str, Any]) -> bool:
+        return all(p(row) for p in self.predicates)
+
+    def filter(self, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [r for r in rows if self.match(r)]
+
+    def rank(self, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """按排序字段排序 (缺值置底, 同值按代码), 截断到 limit, 附名次。"""
+        field = self.strategy["sort"]["field"]
+        desc = self.strategy["sort"]["desc"]
+        present = [r for r in hits if r.get(field) is not None]
+        missing = [r for r in hits if r.get(field) is None]
+        present.sort(key=lambda r: r["thscode"])
+        present.sort(key=lambda r: r[field], reverse=desc)
+        missing.sort(key=lambda r: r["thscode"])
+        ordered = present + missing
+        limit = self.strategy.get("limit")
+        if limit:
+            ordered = ordered[:limit]
+        return [{**r, "rank": i + 1} for i, r in enumerate(ordered)]
+
+    def run(self, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        return self.rank(self.filter(rows))
+
+
+def compile_strategy(strategy: dict[str, Any]) -> CompiledStrategy:
+    s = validate_strategy(strategy)
+    preds = _base_preds(s["base"])
+    for c in s["conditions"]:
+        if FIELD_TYPES[c["field"]] == "float":
+            preds.append(_numeric_pred(c["field"], c["op"], c["value"], c.get("value2")))
+        else:
+            preds.append(_string_pred(c["field"], c["op"], c["value"]))
+    return CompiledStrategy(s, tuple(preds))

@@ -1,0 +1,3 @@
+/* 不含 @tailwind base: 宿主已有 reset (tailwind.config.ts 关闭了 preflight) */
+@tailwind components;
+@tailwind utilities;

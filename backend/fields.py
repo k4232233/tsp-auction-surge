@@ -1,0 +1,90 @@
+"""竞价快照字段元数据 (fuyao ``/api/a-share/auction/snapshot`` 返回字段 + 派生字段)。
+
+数值口径与接口原样一致, 不做单位换算 (2026-12-03 实测样本核对):
+- ``*_pct`` 为百分数 (0.35 = 0.35%), 与策略表阈值同口径;
+  竞价涨幅 = 竞价价/昨收-1; 竞价换手 = 竞价量(股)/流通股本; 竞价昨比 = 竞价量/昨日全天成交量;
+- 竞价量 / 未匹配量单位为手 (竞价量 × 100 × 竞价价 = 竞价额);
+- 金额 / 市值单位为元; 流通市值按最新价计算, 盘中会变。
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+# (name, dtype, label, unit)
+SNAPSHOT_FIELDS: tuple[tuple[str, str, str, str], ...] = (
+    ("thscode", "string", "代码", ""),
+    ("ticker", "string", "证券代码", ""),
+    ("name", "string", "名称", ""),
+    ("auction_price", "float", "竞价价", "元"),
+    ("auction_pct", "float", "竞价涨幅", "%"),
+    ("auction_volume", "float", "竞价量", "手"),
+    ("auction_amount", "float", "竞价额", "元"),
+    ("auction_unmatched", "float", "未匹配量", "手"),
+    ("auction_turnover_pct", "float", "竞价换手", "%"),
+    ("auction_yesterday_ratio_pct", "float", "竞价昨比", "%"),
+    ("auction_volume_ratio", "float", "竞价量比", ""),
+    ("pre_close_price", "float", "昨收", "元"),
+    ("open_price", "float", "开盘价", "元"),
+    ("last_price", "float", "最新价", "元"),
+    ("float_market_cap", "float", "流通市值", "元"),
+)
+
+# 派生字段: 未匹配金额 = 未匹配量(手) × 100 × 竞价价 (元, 策略 2 的排序口径)
+DERIVED_FIELDS: tuple[tuple[str, str, str, str], ...] = (
+    ("unmatched_amount", "float", "未匹配金额", "元"),
+)
+
+ALL_FIELDS = SNAPSHOT_FIELDS + DERIVED_FIELDS
+FIELD_TYPES: dict[str, str] = {name: dtype for name, dtype, _, _ in ALL_FIELDS}
+FLOAT_FIELDS = tuple(name for name, dtype, _, _ in ALL_FIELDS if dtype == "float")
+STRING_FIELDS = tuple(name for name, dtype, _, _ in ALL_FIELDS if dtype == "string")
+
+
+# 策略编辑时金额按万元输入, 减少输入的零; 存储与计算仍用接口原值 (元)。
+# 价格类字段 (元/股) 不缩放。
+INPUT_SCALES: dict[str, tuple[str, float]] = {
+    "auction_amount": ("万元", 10_000.0),
+    "float_market_cap": ("万元", 10_000.0),
+    "unmatched_amount": ("万元", 10_000.0),
+}
+
+
+def field_meta() -> list[dict[str, Any]]:
+    out = []
+    for n, d, label, u in ALL_FIELDS:
+        input_unit, input_scale = INPUT_SCALES.get(n, (u, 1.0))
+        out.append({"name": n, "dtype": d, "label": label, "unit": u,
+                    "input_unit": input_unit, "input_scale": input_scale})
+    return out
+
+
+def to_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def normalize_row(item: Any) -> dict[str, Any] | None:
+    """接口行 → 规范行。缺 thscode 的行丢弃; 数值字段非有限值记 None, 不伪造。"""
+    if not isinstance(item, dict):
+        return None
+    thscode = str(item.get("thscode") or "").strip().upper()
+    if not thscode:
+        return None
+    row: dict[str, Any] = {"thscode": thscode}
+    ticker = str(item.get("ticker") or "").strip() or thscode.split(".", 1)[0]
+    row["ticker"] = ticker
+    row["name"] = str(item.get("name") or "").strip()
+    for name, dtype, _, _ in SNAPSHOT_FIELDS:
+        if dtype == "float":
+            row[name] = to_float(item.get(name))
+    unmatched, price = row.get("auction_unmatched"), row.get("auction_price")
+    row["unmatched_amount"] = (
+        unmatched * 100.0 * price if unmatched is not None and price is not None else None
+    )
+    return row
