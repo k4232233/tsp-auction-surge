@@ -23,8 +23,8 @@ export function fmtBigNum(v: number | null | undefined): string {
 }
 
 export function boardTag(symbol: string): { label: string; color: string } | null {
-  if (/^(300|301)/.test(symbol)) return { label: '创', color: 'text-[#fcd34d] bg-[#fbbf24]/12 border-[#fbbf24]/28' }
-  if (/^688/.test(symbol)) return { label: '科', color: 'text-[#7dd3fc] bg-[#38bdf8]/12 border-[#38bdf8]/28' }
+  if (/^30/.test(symbol)) return { label: '创', color: 'text-[#fcd34d] bg-[#fbbf24]/12 border-[#fbbf24]/28' }
+  if (/^68[89]/.test(symbol)) return { label: '科', color: 'text-[#7dd3fc] bg-[#38bdf8]/12 border-[#38bdf8]/28' }
   if (/\.BJ$/.test(symbol)) return { label: '北', color: 'text-[#d8b4fe] bg-[#c084fc]/13 border-[#c084fc]/30' }
   return null
 }

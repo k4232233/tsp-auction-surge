@@ -205,7 +205,7 @@ export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, o
             <label className={`k-pill-check inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-[12px] ${draft.base.exclude_star_bj ? 'is-on' : ''}`}>
               <input type="checkbox" checked={draft.base.exclude_star_bj}
                 onChange={e => patchBase({ exclude_star_bj: e.target.checked })} />
-              剔除科创板 / 北交所
+              剔除双创板 / 北交所
             </label>
             <div className={`k-pill-check inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 text-[12px] ${cap.enabled ? 'is-on' : ''}`}>
               <label className="inline-flex cursor-pointer items-center gap-1.5">

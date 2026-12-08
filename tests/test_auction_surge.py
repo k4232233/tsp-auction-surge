@@ -43,14 +43,14 @@ def _cn(d: date, hh: int, mm: int, ss: int = 0) -> datetime:
 
 
 def _item(code: str, **kw) -> dict:
-    """默认值满足「标准强势异动」全部条件。"""
+    """默认值满足默认策略「轻度分歧反抽」全部条件。"""
     base = {
         "thscode": code, "ticker": code.split(".")[0], "name": f"股票{code[:6]}",
-        "auction_price": 10.0, "auction_pct": 3.0, "auction_volume": 2_000_000,
-        "auction_amount": 20_000_000, "auction_unmatched": 1000,
-        "auction_turnover_pct": 1.0, "auction_yesterday_ratio_pct": 10.0,
-        "auction_volume_ratio": 3.0, "pre_close_price": 9.7, "open_price": 10.0,
-        "last_price": 10.0, "float_market_cap": 5_000_000_000,
+        "auction_price": 10.0, "auction_pct": -1.2, "auction_volume": 2000,
+        "auction_amount": 2_000_000, "auction_unmatched": 100,
+        "auction_turnover_pct": 0.02, "auction_yesterday_ratio_pct": 0.5,
+        "auction_volume_ratio": 1.2, "pre_close_price": 10.12, "open_price": 10.0,
+        "last_price": 10.0, "float_market_cap": 10_000_000_000,
     }
     base.update(kw)
     return base
@@ -116,7 +116,11 @@ def test_base_filters_exclude_st_star_bj_suspended_and_cap():
     good = normalize_row(_item("600001.SH"))
     assert s.match(good)
     assert not s.match(normalize_row(_item("600002.SH", name="*ST测试")))
+    assert not s.match(normalize_row(_item("300001.SZ")))
+    assert not s.match(normalize_row(_item("301001.SZ")))
+    assert not s.match(normalize_row(_item("302001.SZ")))
     assert not s.match(normalize_row(_item("688001.SH")))
+    assert not s.match(normalize_row(_item("689009.SH")))
     assert not s.match(normalize_row(_item("920001.BJ")))
     assert not s.match(normalize_row(_item("430001.BJ")))
     assert not s.match(normalize_row(_item("600003.SH", auction_volume=0)))
@@ -126,9 +130,9 @@ def test_base_filters_exclude_st_star_bj_suspended_and_cap():
 
 def test_between_is_inclusive_and_missing_values_never_match():
     s = compile_strategy(preset_by_id("preset_standard"))
-    assert s.match(normalize_row(_item("600001.SH", auction_pct=2.0)))
-    assert s.match(normalize_row(_item("600001.SH", auction_pct=7.5)))
-    assert not s.match(normalize_row(_item("600001.SH", auction_pct=7.51)))
+    assert s.match(normalize_row(_item("600001.SH", auction_pct=-2.5)))
+    assert s.match(normalize_row(_item("600001.SH", auction_pct=-0.6)))
+    assert not s.match(normalize_row(_item("600001.SH", auction_pct=-0.59)))
     assert not s.match(normalize_row(_item("600001.SH", auction_pct=None)))
 
 
@@ -272,10 +276,10 @@ def test_scan_waits_for_ready_then_writes_picks_and_snapshot(tmp_path):
     store, scanner = _scanner(tmp_path, client, _cn(D1, 9, 25))
     st = scanner.run(trigger="auto", wait_until=_cn(D1, 9, 30))
     assert st["state"] == "done", st
-    assert st["counts"]["rows"] == 150 and st["counts"]["hits"] == 149
+    assert st["counts"]["rows"] == 150 and st["counts"]["hits"] == 15
     assert {"wait_ms", "fetch_ms", "ready_to_pick_ms", "persist_ms"} <= set(st["timings"])
     rec = store.read_picks(D1)
-    assert rec["strategy"]["id"] == "preset_standard" and len(rec["items"]) == 149
+    assert rec["strategy"]["id"] == "preset_standard" and len(rec["items"]) == 15
     assert store.has_snapshot(D1)
     assert len(AuctionSurgeStore(tmp_path).read_snapshot(D1)) == 150
     assert store.read_snapshot_meta(D1)["counts"]["rows"] == 150
@@ -561,7 +565,7 @@ def test_api_strategy_crud_and_settings(client):
     assert client.get(f"{P}/settings").json()["strategy_id"] == "preset_standard"
     edited = {**preset_by_id("preset_dip"), "name": "改过"}
     assert client.put(f"{P}/strategies/preset_dip", json=edited).json()["name"] == "改过"
-    assert client.post(f"{P}/strategies/preset_dip/reset").json()["name"] == "温和低吸潜伏"
+    assert client.post(f"{P}/strategies/preset_dip/reset").json()["name"] == "竞价承接低吸"
 
 
 def test_api_picks_official_vs_recomputed_and_csv(client):

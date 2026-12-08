@@ -44,9 +44,18 @@ DEFAULT_STRATEGY_ID = "preset_standard"
 _DEFAULT_BASE: dict[str, Any] = {
     "exclude_st": True,
     "valid_trade": True,
-    "float_cap": {"enabled": True, "min": 2_000_000_000.0, "max": 20_000_000_000.0},
+    "float_cap": {"enabled": True, "min": 5_000_000_000.0, "max": 60_000_000_000.0},
     "exclude_star_bj": True,
 }
+
+
+def _base_with_cap(min_cap: float, max_cap: float) -> dict[str, Any]:
+    return {
+        "exclude_st": True,
+        "valid_trade": True,
+        "float_cap": {"enabled": True, "min": min_cap, "max": max_cap},
+        "exclude_star_bj": True,
+    }
 
 
 def _cond(field: str, op: str, value: Any, value2: Any = None) -> dict[str, Any]:
@@ -59,52 +68,56 @@ def _cond(field: str, op: str, value: Any, value2: Any = None) -> dict[str, Any]
 PRESETS: tuple[dict[str, Any], ...] = (
     {
         "id": "preset_standard",
-        "name": "标准强势异动",
-        "description": "默认推荐。竞价温和高开、放量、换手适中。",
+        "name": "轻度分歧反抽",
+        "description": "默认推荐。小幅低开洗盘、无恐慌放量、尾盘买单托底，博弈日内企稳与次日修复。",
         "preset": True,
         "base": copy.deepcopy(_DEFAULT_BASE),
         "conditions": [
-            _cond("auction_pct", "between", 2.0, 7.5),
-            _cond("auction_amount", "gte", 15_000_000.0),
-            _cond("auction_yesterday_ratio_pct", "between", 5.0, 25.0),
-            _cond("auction_volume_ratio", "gte", 2.5),
-            _cond("auction_turnover_pct", "between", 0.3, 3.0),
+            _cond("auction_pct", "between", -2.5, -0.6),
+            _cond("auction_amount", "between", 500_000.0, 8_000_000.0),
+            _cond("auction_yesterday_ratio_pct", "between", 0.1, 1.0),
+            _cond("unmatched_amount", "between", 20_000.0, 500_000.0),
         ],
-        "sort": {"field": "auction_yesterday_ratio_pct", "desc": True},
-        "limit": None,
+        "sort": {"field": "unmatched_amount", "desc": True},
+        "limit": 15,
     },
     {
         "id": "preset_relay",
-        "name": "超强抢筹接力",
-        "description": "一进二 / 龙头加速。要求竞价有买盘未匹配余量。",
+        "name": "强势抢筹观察",
+        "description": (
+            "盘前异动观察池。竞价显著放量高开且有买盘未匹配余量，"
+            "建议结合昨日涨停与主线板块精选。"
+        ),
         "preset": True,
-        "base": copy.deepcopy(_DEFAULT_BASE),
+        "base": _base_with_cap(2_000_000_000.0, 30_000_000_000.0),
         "conditions": [
-            _cond("auction_pct", "between", 4.0, 8.5),
-            _cond("auction_amount", "gte", 30_000_000.0),
-            _cond("auction_yesterday_ratio_pct", "between", 10.0, 35.0),
-            _cond("auction_volume_ratio", "gte", 4.0),
-            _cond("auction_turnover_pct", "between", 0.8, 5.0),
+            _cond("auction_pct", "between", 2.0, 7.0),
+            _cond("auction_amount", "gte", 8_000_000.0),
+            _cond("auction_yesterday_ratio_pct", "between", 1.5, 12.0),
+            _cond("auction_turnover_pct", "between", 0.08, 1.0),
             _cond("auction_unmatched", "gt", 0.0),
         ],
         "sort": {"field": "unmatched_amount", "desc": True},
-        "limit": None,
+        "limit": 15,
     },
     {
         "id": "preset_dip",
-        "name": "温和低吸潜伏",
-        "description": "趋势突破 / 首阳。小幅高开、温和放量。",
+        "name": "竞价承接低吸",
+        "description": (
+            "均衡观察。平开或微低开、中盘流动性好、买盘承接温和且筹码不拥挤，"
+            "避开高开兑现盘。"
+        ),
         "preset": True,
-        "base": copy.deepcopy(_DEFAULT_BASE),
+        "base": _base_with_cap(5_000_000_000.0, 50_000_000_000.0),
         "conditions": [
-            _cond("auction_pct", "between", 1.0, 4.0),
-            _cond("auction_amount", "gte", 20_000_000.0),
-            _cond("auction_yesterday_ratio_pct", "between", 3.0, 12.0),
-            _cond("auction_volume_ratio", "between", 1.5, 5.0),
-            _cond("auction_turnover_pct", "between", 0.2, 1.5),
+            _cond("auction_pct", "between", -1.5, 0.5),
+            _cond("auction_amount", "between", 800_000.0, 10_000_000.0),
+            _cond("auction_yesterday_ratio_pct", "between", 0.15, 1.2),
+            _cond("auction_turnover_pct", "between", 0.005, 0.08),
+            _cond("unmatched_amount", "between", 50_000.0, 500_000.0),
         ],
-        "sort": {"field": "auction_amount", "desc": True},
-        "limit": None,
+        "sort": {"field": "unmatched_amount", "desc": True},
+        "limit": 15,
     },
 )
 PRESET_IDS = frozenset(p["id"] for p in PRESETS)
@@ -261,11 +274,11 @@ def _string_pred(field: str, op: str, v: str) -> Predicate:
 
 
 def _is_star_or_bj(row: dict[str, Any]) -> bool:
-    """科创板 (688/689) 与北交所 (.BJ 或 4/8/92 开头)。"""
+    """双创板 (创业板 30x、科创板 688/689) 与北交所 (.BJ 或 4/8/92 开头)。"""
     ticker = str(row.get("ticker") or "")
     thscode = str(row.get("thscode") or "")
     return (
-        ticker.startswith(("688", "689", "4", "8", "92"))
+        ticker.startswith(("30", "688", "689", "4", "8", "92"))
         or thscode.endswith(".BJ")
     )
 
