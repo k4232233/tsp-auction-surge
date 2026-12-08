@@ -1,7 +1,7 @@
 """页面自管的交易日调度 (单进程单实例, 后台守护线程, 1s 节拍)。
 
 - 09:20 预热代码表 (仅开启自动扫描时);
-- 09:25 自动扫描, 等终态就绪最晚到 09:30, 过窗不补扫;
+- 09:25:10 自动扫描, 等终态就绪最晚到 09:30, 过窗不补扫;
 - 15:05 冻结全市场收盘值 (T+0 / T+1 口径), 失败每分钟重试到 20:00。
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from .store import AuctionSurgeStore
 logger = logging.getLogger(__name__)
 
 PRELOAD_AT = dt_time(9, 20)
-SCAN_AT = dt_time(9, 25)
+SCAN_AT = dt_time(9, 25, 10)
 SCAN_END = dt_time(9, 30)
 FREEZE_AT = dt_time(15, 5)
 FREEZE_END = dt_time(20, 0)

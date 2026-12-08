@@ -303,6 +303,28 @@ def test_scan_gives_up_after_window(tmp_path):
     assert scanner.status()["state"] == "error"
 
 
+def test_auto_scan_waits_when_stale_final_before_today_ready(tmp_path):
+    """9:25 刚过若上游短暂返回昨日 final 缓存, 自动扫描应继续等待今日终态而非误跳过。"""
+    items = _universe(10)
+
+    class DelayedToday(FakeClient):
+        def __init__(self):
+            super().__init__(items, ts=_ts(D1))
+            self.probe_calls = 0
+
+        def auction_snapshot(self, codes, stage="final"):
+            self.probe_calls += 1
+            if self.probe_calls <= 2:
+                return {"timestamp": _ts(D0, 15, 0), "auction_phase": "closed",
+                        "data_status": "final", "item": [items[c] for c in codes if c in items]}
+            return super().auction_snapshot(codes, stage)
+
+    store, scanner = _scanner(tmp_path, DelayedToday(), _cn(D1, 9, 25, 10))
+    st = scanner.run(trigger="auto", wait_until=_cn(D1, 9, 30))
+    assert st["state"] == "done" and st["date"] == D1.isoformat()
+    assert store.read_picks(D1) is not None
+
+
 def test_auto_scan_skips_stale_data_and_existing_picks_need_force(tmp_path):
     client = FakeClient(_universe(5), ts=_ts(D0))
     store, scanner = _scanner(tmp_path, client, _cn(D1, 9, 25))
@@ -459,12 +481,14 @@ def test_scheduler_runs_once_when_enabled_and_freezes(tmp_path):
     )
     perf = SimpleNamespace(freeze=lambda d: freezes.append(d) or 1)
     sch = AuctionSurgeScheduler(store, scanner, perf, is_trading_day=lambda _n: True)
-    sch.tick(_cn(D1, 9, 25, 1))
+    sch.tick(_cn(D1, 9, 25, 10))
     assert runs == []  # 默认关闭
     store.save_settings({"auto_enabled": True})
     sch._scan_done = None
-    sch.tick(_cn(D1, 9, 25, 2))
-    sch.tick(_cn(D1, 9, 25, 3))
+    sch.tick(_cn(D1, 9, 25, 9))
+    assert runs == []  # 9:25:10 之前不触发
+    sch.tick(_cn(D1, 9, 25, 10))
+    sch.tick(_cn(D1, 9, 25, 11))
     assert len(runs) == 1 and runs[0]["trigger"] == "auto"
     assert runs[0]["wait_until"] == _cn(D1, 9, 30)
     sch.tick(_cn(D1, 15, 5, 1))
@@ -583,9 +607,10 @@ def test_share_package_installs_and_seeds_strategies(tmp_path, monkeypatch):
         share, "_frontend_bundle",
         lambda: b"export default {id:'custom.auction_surge',apiVersion:1,routes:[]}",
     )
+    base_ver = str(share._manifest()["version"]).split("+", 1)[0]
     mine = validate_strategy({**preset_by_id("preset_dip"), "id": "user_mine", "name": "我的策略"})
     name, data = share.build_package(auction_surge.EXTENSION_ID, [mine])
-    assert name.startswith("auction-surge-1.0.0_share.") and name.endswith(".zip")
+    assert name.startswith(f"auction-surge-{base_ver}_share.") and name.endswith(".zip")
 
     store = ExtensionPackageStore(tmp_path)
     preview = store.inspect(data)
@@ -611,7 +636,7 @@ def test_share_package_installs_and_seeds_strategies(tmp_path, monkeypatch):
                 doc = yaml.safe_load(zf.read("extension.yaml"))
             assert {"frontend/extension.mjs", "backend/seed_strategies.json",
                     "backend/extension.py"} <= names
-            assert doc["version"].startswith("1.0.0+share.")
+            assert doc["version"].startswith(f"{base_ver}+share.")
             assert store.inspect(shared.content)["errors"] == []
     finally:
         for mod in list(sys.modules.values()):

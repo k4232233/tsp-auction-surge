@@ -10,9 +10,11 @@ import {
 const YI = 100_000_000
 
 const inputCls =
-  'h-7 rounded border border-border bg-base px-2 text-[11px] text-foreground outline-none focus:border-accent/60'
-const btnCls =
-  'inline-flex h-7 items-center gap-1 rounded border border-border bg-base px-2 text-[11px] text-secondary transition-colors hover:text-foreground disabled:opacity-50'
+  'k-input h-[34px] px-2.5 text-[12px] disabled:cursor-not-allowed disabled:opacity-45'
+const selectCls =
+  'k-select h-[34px] px-2.5 text-[12px] disabled:cursor-not-allowed disabled:opacity-45'
+const surfaceBtnCls =
+  'k-btn-surface inline-flex h-8 items-center justify-center gap-1.5 px-3 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40'
 
 function numOrNull(v: string): number | null {
   if (v.trim() === '') return null
@@ -147,87 +149,106 @@ export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, o
     <Modal
       onClose={onClose}
       labelledBy="auction-surge-editor-title"
-      panelClassName="w-[94vw] max-w-3xl max-h-[90vh] overflow-y-auto bg-surface border border-border rounded-card shadow-xl"
+      overlayClassName="fixed inset-0 z-50 flex items-center justify-center bg-[#06030e]/75 p-4 backdrop-blur-md"
+      panelClassName="k-modal flex w-[94vw] max-w-[720px] max-h-[88vh] flex-col overflow-hidden"
     >
-      <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <h2 id="auction-surge-editor-title" className="text-sm font-semibold text-foreground">
-          {isNew ? '新建策略' : `编辑策略 · ${initial.name}`}
-        </h2>
-        <button type="button" aria-label="关闭" onClick={onClose} className="text-muted hover:text-foreground">
-          <X className="h-4 w-4" />
+      {/* 弹窗头部 */}
+      <div className="flex items-center justify-between border-b border-[#e0ceff]/10 px-5 py-3.5">
+        <div className="flex items-center gap-2.5">
+          <span className="k-accent-orb" />
+          <h2 id="auction-surge-editor-title" className="text-[15px] font-bold text-[#f7f3ff]">
+            {isNew ? '新建策略' : `编辑策略 · ${initial.name}`}
+          </h2>
+          {draft.preset && !isNew && (
+            <span className="k-badge px-2 py-0.5 text-[10px] font-bold">预设</span>
+          )}
+        </div>
+        <button
+          type="button"
+          aria-label="关闭"
+          onClick={onClose}
+          className="k-cal-nav flex h-7 w-7 items-center justify-center"
+        >
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div className="space-y-4 px-4 py-3 text-[11px] text-secondary">
-        <div className="grid gap-2 sm:grid-cols-[1fr_2fr]">
-          <label className="flex flex-col gap-1">
-            <span>名称</span>
+      {/* 弹窗主体 */}
+      <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4 text-[12px] text-[#b6a8cf]">
+        <div className="grid gap-3 sm:grid-cols-[1fr_1.8fr]">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium text-[#7b6e97]">策略名称</span>
             <input className={inputCls} value={draft.name} maxLength={40}
               onChange={e => patch({ name: e.target.value })} />
           </label>
-          <label className="flex flex-col gap-1">
-            <span>说明</span>
-            <input className={inputCls} value={draft.description} maxLength={300}
+          <label className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium text-[#7b6e97]">策略说明</span>
+            <input className={inputCls} value={draft.description} maxLength={300} placeholder="可选：描述该策略的选股逻辑"
               onChange={e => patch({ description: e.target.value })} />
           </label>
         </div>
 
-        <fieldset className="rounded border border-border/60 p-3">
-          <legend className="px-1 text-[11px] font-medium text-foreground">基础过滤</legend>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <label className="inline-flex items-center gap-1.5">
+        {/* 基础过滤 */}
+        <fieldset className="k-sub-card p-3.5">
+          <legend className="px-1 text-[11.5px] font-semibold tracking-[0.02em] text-[#ff8fc6]">基础过滤</legend>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <label className={`k-pill-check inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-[12px] ${draft.base.exclude_st ? 'is-on' : ''}`}>
               <input type="checkbox" checked={draft.base.exclude_st}
                 onChange={e => patchBase({ exclude_st: e.target.checked })} />
               剔除 ST / *ST
             </label>
-            <label className="inline-flex items-center gap-1.5">
+            <label className={`k-pill-check inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-[12px] ${draft.base.valid_trade ? 'is-on' : ''}`}>
               <input type="checkbox" checked={draft.base.valid_trade}
                 onChange={e => patchBase({ valid_trade: e.target.checked })} />
               剔除停牌 / 零成交
             </label>
-            <label className="inline-flex items-center gap-1.5">
+            <label className={`k-pill-check inline-flex cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-[12px] ${draft.base.exclude_star_bj ? 'is-on' : ''}`}>
               <input type="checkbox" checked={draft.base.exclude_star_bj}
                 onChange={e => patchBase({ exclude_star_bj: e.target.checked })} />
               剔除科创板 / 北交所
             </label>
-            <span className="inline-flex items-center gap-1.5">
-              <label className="inline-flex items-center gap-1.5">
+            <div className={`k-pill-check inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 text-[12px] ${cap.enabled ? 'is-on' : ''}`}>
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
                 <input type="checkbox" checked={cap.enabled}
                   onChange={e => patchBase({ float_cap: { ...cap, enabled: e.target.checked } })} />
                 流通市值
               </label>
-              <input aria-label="流通市值下限(亿)" className={`${inputCls} w-16`} disabled={!cap.enabled}
+              <input aria-label="流通市值下限(亿)" className="k-input k-num h-6 w-14 px-1.5 text-[11.5px] disabled:opacity-45" disabled={!cap.enabled}
+                placeholder="下限"
                 value={cap.min == null ? '' : String(cap.min / YI)}
                 onChange={e => {
                   const v = numOrNull(e.target.value)
                   patchBase({ float_cap: { ...cap, min: v == null ? null : v * YI } })
                 }} />
-              ~
-              <input aria-label="流通市值上限(亿)" className={`${inputCls} w-16`} disabled={!cap.enabled}
+              <span className="text-[#7b6e97]">~</span>
+              <input aria-label="流通市值上限(亿)" className="k-input k-num h-6 w-14 px-1.5 text-[11.5px] disabled:opacity-45" disabled={!cap.enabled}
+                placeholder="上限"
                 value={cap.max == null ? '' : String(cap.max / YI)}
                 onChange={e => {
                   const v = numOrNull(e.target.value)
                   patchBase({ float_cap: { ...cap, max: v == null ? null : v * YI } })
                 }} />
-              亿
-            </span>
+              <span className="text-[11px] text-[#7b6e97]">亿</span>
+            </div>
           </div>
         </fieldset>
 
-        <fieldset className="rounded border border-border/60 p-3">
-          <legend className="px-1 text-[11px] font-medium text-foreground">条件（全部满足）</legend>
-          <div className="space-y-1.5">
+        {/* 筛选条件 */}
+        <fieldset className="k-sub-card p-3.5">
+          <legend className="px-1 text-[11.5px] font-semibold tracking-[0.02em] text-[#ff8fc6]">条件（全部满足）</legend>
+          <div className="mt-1 space-y-2">
             {draft.conditions.map((c, i) => {
               const f = byName.get(c.field)
               const isStr = f?.dtype === 'string'
               const ops = isStr ? meta.ops.string : meta.ops.numeric
               return (
-                <div key={i} className="flex flex-wrap items-center gap-1.5">
-                  <select aria-label={`条件${i + 1}字段`} className={inputCls} value={c.field}
+                <div key={i} className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[#e0ceff]/10 bg-white/[0.025] px-2.5 py-2">
+                  <span className="k-num w-5 text-[11px] font-semibold text-[#7b6e97]">{i + 1}.</span>
+                  <select aria-label={`条件${i + 1}字段`} className={`${selectCls} h-[30px]`} value={c.field}
                     onChange={e => changeField(i, e.target.value)}>
                     {fields.map(x => <option key={x.name} value={x.name}>{fieldLabel(x)}</option>)}
                   </select>
-                  <select aria-label={`条件${i + 1}运算符`} className={inputCls} value={c.op}
+                  <select aria-label={`条件${i + 1}运算符`} className={`${selectCls} h-[30px]`} value={c.op}
                     onChange={e => {
                       const op = e.target.value as NumericOp | StringOp
                       setCond(i, op === 'between'
@@ -237,24 +258,24 @@ export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, o
                     {ops.map(op => <option key={op} value={op}>{opLabel(op)}</option>)}
                   </select>
                   {isStr ? (
-                    <input aria-label={`条件${i + 1}值`} className={`${inputCls} w-28`} value={String(c.value)}
+                    <input aria-label={`条件${i + 1}值`} className="k-input h-[30px] w-28 px-2.5 text-[12px]" value={String(c.value)}
                       maxLength={40} onChange={e => setCond(i, { ...c, value: e.target.value })} />
                   ) : (
-                    <input aria-label={`条件${i + 1}值`} type="number" step="any" className={`${inputCls} w-28`}
+                    <input aria-label={`条件${i + 1}值`} type="number" step="any" className="k-input k-num h-[30px] w-24 px-2.5 text-[12px]"
                       value={String(c.value)}
                       onChange={e => setCond(i, { ...c, value: e.target.value })} />
                   )}
                   {c.op === 'between' && (
                     <>
-                      <span>~</span>
-                      <input aria-label={`条件${i + 1}上限`} type="number" step="any" className={`${inputCls} w-28`}
+                      <span className="text-[#7b6e97]">~</span>
+                      <input aria-label={`条件${i + 1}上限`} type="number" step="any" className="k-input k-num h-[30px] w-24 px-2.5 text-[12px]"
                         value={String(c.value2 ?? '')}
                         onChange={e => setCond(i, { ...c, value2: e.target.value })} />
                     </>
                   )}
-                  {f && inputUnit(f) && <span className="text-muted">{inputUnit(f)}</span>}
+                  {f && inputUnit(f) && <span className="text-[11px] text-[#7b6e97]">{inputUnit(f)}</span>}
                   <button type="button" aria-label={`删除条件${i + 1}`}
-                    className="ml-auto text-muted hover:text-danger"
+                    className="ml-auto rounded-md p-1 text-[#7b6e97] transition-colors hover:bg-[#ff4d7d]/15 hover:text-[#ff4d7d]"
                     onClick={() => setDraft(d => ({ ...d, conditions: d.conditions.filter((_, j) => j !== i) }))}>
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -262,61 +283,70 @@ export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, o
               )
             })}
           </div>
-          <button type="button" className={`${btnCls} mt-2`}
+          <button type="button" className={`${surfaceBtnCls} mt-2.5`}
             onClick={() => setDraft(d => ({ ...d, conditions: [...d.conditions, { field: 'auction_pct', op: 'gte', value: 0 }] }))}>
-            <Plus className="h-3 w-3" /> 添加条件
+            <Plus className="h-3.5 w-3.5 text-[#2ee6a8]" /> 添加条件
           </button>
         </fieldset>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span>排序</span>
-          <select aria-label="排序字段" className={inputCls} value={draft.sort.field}
+        {/* 排序与数量限制 */}
+        <div className="k-sub-card flex flex-wrap items-center gap-2.5 px-3.5 py-3">
+          <span className="text-[11.5px] font-medium text-[#7b6e97]">排序规则</span>
+          <select aria-label="排序字段" className={`${selectCls} h-[30px]`} value={draft.sort.field}
             onChange={e => patch({ sort: { ...draft.sort, field: e.target.value } })}>
             {numericFields.map(x => <option key={x.name} value={x.name}>{fieldLabel(x)}</option>)}
           </select>
-          <select aria-label="排序方向" className={inputCls} value={draft.sort.desc ? 'desc' : 'asc'}
+          <select aria-label="排序方向" className={`${selectCls} h-[30px]`} value={draft.sort.desc ? 'desc' : 'asc'}
             onChange={e => patch({ sort: { ...draft.sort, desc: e.target.value === 'desc' } })}>
             <option value="desc">降序</option>
             <option value="asc">升序</option>
           </select>
-          <span className="ml-3">最多出票</span>
-          <input aria-label="最多出票数" type="number" min={1} max={500} className={`${inputCls} w-20`}
+          <span className="ml-2 text-[11.5px] font-medium text-[#7b6e97]">最多出票</span>
+          <input aria-label="最多出票数" type="number" min={1} max={500} className="k-input k-num h-[30px] w-20 px-2.5 text-[12px]"
             placeholder="不限" value={draft.limit ?? ''}
             onChange={e => {
               const v = numOrNull(e.target.value)
               patch({ limit: v == null ? null : Math.max(1, Math.min(500, Math.round(v))) })
             }} />
-          <span className="text-muted">只</span>
+          <span className="text-[11px] text-[#7b6e97]">只</span>
         </div>
 
-        {error && <div role="alert" className="rounded border border-danger/30 bg-danger/10 px-3 py-1.5 text-danger">{error}</div>}
-        {preview && <div className="text-muted">{preview}</div>}
+        {error && (
+          <div role="alert" className="k-banner-err px-3.5 py-2 text-[11.5px]">{error}</div>
+        )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-border px-4 py-3">
-        <button type="button" className={btnCls} disabled={runPreview.isPending} onClick={() => runPreview.mutate()}>
-          <Eye className="h-3 w-3" /> 预览命中
+      {/* 弹窗底部操作栏 */}
+      <div className="flex flex-wrap items-center gap-2 border-t border-[#e0ceff]/10 bg-[#0c0815]/55 px-5 py-3">
+        <button type="button" className={surfaceBtnCls} disabled={runPreview.isPending} onClick={() => runPreview.mutate()}>
+          <Eye className="h-3.5 w-3.5 text-[#38bdf8]" /> 预览命中
         </button>
+        {preview && (
+          <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#b6a8cf]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#2ee6a8]" />
+            <span>{preview}</span>
+          </span>
+        )}
         {!isNew && draft.preset && (
-          <button type="button" className={btnCls} disabled={busy} onClick={() => reset.mutate()}>
-            <RotateCcw className="h-3 w-3" /> 恢复默认
+          <button type="button" className={surfaceBtnCls} disabled={busy} onClick={() => reset.mutate()}>
+            <RotateCcw className="h-3.5 w-3.5 text-[#c4b5fd]" /> 恢复默认
           </button>
         )}
         {!isNew && (
-          <button type="button" className={`${btnCls} hover:text-danger`} disabled={busy}
+          <button type="button" className={`${surfaceBtnCls} hover:border-[#ff4d7d]/50 hover:text-[#ff85a6]`} disabled={busy}
             onClick={() => { if (window.confirm(`删除策略「${initial.name}」？`)) remove.mutate() }}>
-            <Trash2 className="h-3 w-3" /> 删除
+            <Trash2 className="h-3.5 w-3.5" /> 删除
           </button>
         )}
         <span className="flex-1" />
         {!isNew && (
-          <button type="button" className={btnCls} disabled={busy} onClick={() => saveAs.mutate()}>
-            <Copy className="h-3 w-3" /> 另存为
+          <button type="button" className={surfaceBtnCls} disabled={busy} onClick={() => saveAs.mutate()}>
+            <Copy className="h-3.5 w-3.5 text-[#ff8fc6]" /> 另存为
           </button>
         )}
         <button type="button" disabled={busy} onClick={() => save.mutate()}
-          className="inline-flex h-7 items-center gap-1 rounded bg-accent px-3 text-[11px] font-medium text-white hover:bg-accent/90 disabled:opacity-50">
-          <Save className="h-3 w-3" /> 保存
+          className="k-btn-primary inline-flex h-8 items-center gap-1.5 px-4 text-[12px] disabled:cursor-not-allowed disabled:opacity-50">
+          <Save className="h-3.5 w-3.5" /> 保存
         </button>
       </div>
     </Modal>

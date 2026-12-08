@@ -77,6 +77,25 @@ def is_a_share_stock(symbol: str) -> bool:
     return False
 
 
+def select_probe_codes(codes: list[str], limit: int = BATCH_SIZE) -> list[str]:
+    """选取沪深混合的探测样本 (各取最多一半), 避免仅看深市前 100 只误判全市场就绪。"""
+    if len(codes) <= limit:
+        return list(codes)
+    half = max(1, limit // 2)
+    sh = [c for c in codes if c.endswith(".SH")][:half]
+    sz = [c for c in codes if c.endswith(".SZ")][:half]
+    chosen = sh + sz
+    if len(chosen) < limit:
+        seen = set(chosen)
+        for c in codes:
+            if c not in seen:
+                chosen.append(c)
+                seen.add(c)
+                if len(chosen) >= limit:
+                    break
+    return chosen
+
+
 @dataclass
 class FetchResult:
     rows: list[dict[str, Any]] = field(default_factory=list)

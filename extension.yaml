@@ -3,7 +3,7 @@ format_version: 1
 id: custom.auction_surge
 display_name: 竞价异动
 # 每次发布新包都要提高版本 (TSP 拒绝同版本不同内容)
-version: 1.0.1
+version: 1.0.3
 extension_api_version: 1
 author: haoran.xu
 description: 9:25 集合竞价快照 + 自定义筛选策略 + T+0/T+1 涨跌统计 (数据源 fuyao)

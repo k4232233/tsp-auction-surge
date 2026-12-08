@@ -12,7 +12,13 @@ from typing import Any
 from app.market_time import CN_TZ, cn_now
 
 from .fields import normalize_row, to_float
-from .fuyao_auction import BATCH_SIZE, AuctionFetcher, AuctionSourceError, fuyao_available
+from .fuyao_auction import (
+    BATCH_SIZE,
+    AuctionFetcher,
+    AuctionSourceError,
+    fuyao_available,
+    select_probe_codes,
+)
 from .store import AuctionSurgeStore
 from .strategy import compile_strategy
 
@@ -104,16 +110,31 @@ class AuctionScanner:
         finally:
             self._run_lock.release()
 
-    def _wait_ready(self, codes: list[str], wait_until: datetime | None) -> dict[str, Any]:
+    def _wait_ready(
+        self,
+        probe_codes: list[str],
+        wait_until: datetime | None,
+        *,
+        expect_date: date | None = None,
+    ) -> dict[str, Any]:
         last = ""
         while True:
             try:
-                data = self.fetcher.probe(codes, "final")
+                data = self.fetcher.probe(probe_codes, "final")
                 phase = str(data.get("auction_phase") or "")
                 status = str(data.get("data_status") or "")
                 # 文档示例为 phase=final/status=ready; 实测 (2026-12-03 盘中)
                 # 开盘后为 phase=closed/status=final。以 data_status 判终态。
                 if status in READY_STATUSES:
+                    if expect_date is not None:
+                        got_date = ts_to_cn_date(int(to_float(data.get("timestamp")) or 0))
+                        if got_date is not None and got_date != expect_date:
+                            if wait_until is None or self._clock() >= wait_until:
+                                return data
+                            last = f"日期={got_date} 非今日"
+                            self._set(state="waiting", message=f"等待今日竞价终态就绪 ({last})")
+                            self._sleep(PROBE_INTERVAL_S)
+                            continue
                     return data
                 last = f"阶段={phase or '-'} 状态={status or '-'}"
             except Exception as exc:  # noqa: BLE001 — 就绪前的错误按未就绪重试
@@ -137,8 +158,13 @@ class AuctionScanner:
             raise AuctionSourceError(msg or "fuyao 数据源不可用")
 
         codes = self.preload_universe()
+        probe_list = select_probe_codes(codes, BATCH_SIZE)
         self._set(message="等待竞价终态就绪")
-        probe = self._wait_ready(codes, wait_until)
+        probe = self._wait_ready(
+            probe_list,
+            wait_until,
+            expect_date=now.date() if trigger == "auto" else None,
+        )
         wait_ms = _ms(t0)
         t_ready = time.perf_counter()
 
@@ -176,7 +202,7 @@ class AuctionScanner:
         self._set(state="running", message="拉取全市场竞价快照")
         t_fetch = time.perf_counter()
         probe_items = probe.get("item") if isinstance(probe.get("item"), list) else []
-        probe_codes = set(codes[:BATCH_SIZE])
+        probe_codes = set(probe_list)
         on_batch(probe_items)
         result = self.fetcher.fetch_all([c for c in codes if c not in probe_codes],
                                         on_batch=on_batch)

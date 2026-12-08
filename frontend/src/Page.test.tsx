@@ -147,13 +147,37 @@ it('switching strategy saves it as the pick strategy', async () => {
   expect(mocks.saveSettings).toHaveBeenCalledWith({ strategy_id: 'preset_relay' })
 })
 
-it('shows recomputed notice when the official record used another strategy', async () => {
+it('uses compact recomputed badge instead of banner when switching strategy', async () => {
   mocks.picks.mockResolvedValue(picksResult({
     official: false, source: 'recomputed',
     strategy: { id: 'preset_relay', name: '超强抢筹接力' },
   }))
   await render()
-  expect(container.textContent).toContain('当天正式出票策略是「标准强势异动」')
+  expect(container.textContent).not.toContain('当天正式出票策略是「标准强势异动」')
+  expect(container.textContent).toContain('快照重算')
+  const badge = Array.from(container.querySelectorAll('span')).find(s => s.textContent === '快照重算')
+  expect(badge?.getAttribute('title')).toContain('标准强势异动')
+})
+
+it('opens calendar picker, disables dates without snapshot, and selects available snapshot dates', async () => {
+  await render()
+  const trigger = container.querySelector('button[aria-label="选择日期"]') as HTMLButtonElement
+  expect(trigger.textContent).toContain('2026-12-02')
+  await act(async () => { trigger.click() })
+
+  const dialog = container.querySelector('[role="dialog"][aria-label="选择交易日"]')
+  expect(dialog).not.toBeNull()
+  expect(dialog?.textContent).toContain('2026年12月')
+  expect(dialog?.textContent).toContain('灰色为无快照或非交易日，不可选')
+
+  const disabledDay = dialog?.querySelector('button[aria-label="2026-12-01"]') as HTMLButtonElement
+  const enabledDay = dialog?.querySelector('button[aria-label="2026-12-03"]') as HTMLButtonElement
+  expect(disabledDay.disabled).toBe(true)
+  expect(enabledDay.disabled).toBe(false)
+
+  await act(async () => { enabledDay.click() })
+  expect(mocks.picks).toHaveBeenCalledWith('2026-12-03', 'preset_standard')
+  expect(container.querySelector('[role="dialog"][aria-label="选择交易日"]')).toBeNull()
 })
 
 it('warns when the official picks were made with failed batches', async () => {
@@ -168,4 +192,40 @@ it('shows empty state before any snapshot', async () => {
   mocks.picks.mockResolvedValue(picksResult({ date: null, dates: [], items: [] }))
   await render()
   expect(container.textContent).toContain('还没有竞价快照')
+})
+
+it('filters visible picks by keyword and supports quick sort chips', async () => {
+  mocks.picks.mockResolvedValue(picksResult({
+    items: [
+      {
+        thscode: '600001.SH', ticker: '600001', name: '测试股份', rank: 1,
+        auction_price: 10.3, auction_pct: 3.1, auction_amount: 2e7,
+        t0: 0.02, t1: null, total: 0.02,
+      },
+      {
+        thscode: '300750.SZ', ticker: '300750', name: '宁德示例', rank: 2,
+        auction_price: 180.0, auction_pct: 6.5, auction_amount: 8e7,
+        t0: 0.08, t1: null, total: 0.08,
+      },
+    ],
+  }))
+  await render()
+
+  // 点击“竞价涨幅”快捷排序胶囊，涨幅高的排前面
+  const pctChip = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('竞价涨幅')) as HTMLButtonElement
+  await act(async () => { pctChip.click() })
+  const rowsAfterSort = Array.from(container.querySelectorAll('tbody tr'))
+  expect(rowsAfterSort).toHaveLength(2)
+  expect(rowsAfterSort[0].textContent).toContain('宁德示例')
+
+  // 输入关键字过滤标的
+  const input = container.querySelector('input[aria-label="筛选标的"]') as HTMLInputElement
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  await act(async () => {
+    setter?.call(input, '300750')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const rowsAfterFilter = Array.from(container.querySelectorAll('tbody tr'))
+  expect(rowsAfterFilter).toHaveLength(1)
+  expect(rowsAfterFilter[0].textContent).toContain('宁德示例')
 })
