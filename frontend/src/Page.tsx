@@ -143,7 +143,7 @@ const ALL_MIDDLE_COLS: ColDef[] = [
   { key: 'ind_rel_open', label: '行业强弱', sortKey: 'ind_rel_open', defaultVisible: false, title: '所属行业截尾均值 − 全市场截尾均值' },
   { key: 'auction_delta_pct', label: '9:20→9:25', sortKey: 'auction_delta_pct', defaultVisible: true, title: '不可撤单阶段竞价演变（9:25 涨幅 − 9:20 涨幅）' },
   { key: 'auction_amount', label: '竞价额', sortKey: 'auction_amount', defaultVisible: true },
-  { key: 'calc_vol_ratio', label: '竞价量比', sortKey: 'calc_vol_ratio', defaultVisible: true, title: '与 TSP「全市场竞价扫描」同口径：竞价量(手) × 240 / 前 5 个有效交易日日均成交量(手)' },
+  { key: 'calc_vol_ratio', label: '竞价量比', sortKey: 'calc_vol_ratio', defaultVisible: true, title: '竞价量(手) × 240 / 前 5 个有效交易日日均成交量(手)' },
   { key: 'prev_pct', label: '昨涨 / 板', sortKey: 'prev_pct', defaultVisible: true },
   { key: 'prev_turnover', label: '昨换手', sortKey: 'prev_turnover', defaultVisible: true },
   { key: 'auction_yesterday_ratio_pct', label: '昨比', sortKey: 'auction_yesterday_ratio_pct', defaultVisible: false },
