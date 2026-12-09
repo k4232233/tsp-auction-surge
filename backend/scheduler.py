@@ -1,8 +1,9 @@
 """页面自管的交易日调度 (单进程单实例, 后台守护线程, 1s 节拍)。
 
-- 09:20 预热代码表 (仅开启自动扫描时);
+- 09:20:00 预热代码表与本地历史/行业特征 (仅开启自动扫描时);
+- 09:20:10 采集不可撤单阶段基线快照 (stage=live), 用于计算 9:20→9:25 竞价演变;
 - 09:25:10 自动扫描, 等终态就绪最晚到 09:30, 过窗不补扫;
-- 15:05 冻结全市场收盘值 (T+0 / T+1 口径), 失败每分钟重试到 20:00。
+- 15:05:00 冻结全市场收盘值 (T+0 / T+1 口径), 失败每分钟重试到 20:00。
 """
 from __future__ import annotations
 
@@ -23,6 +24,8 @@ from .store import AuctionSurgeStore
 logger = logging.getLogger(__name__)
 
 PRELOAD_AT = dt_time(9, 20)
+BASELINE_AT = dt_time(9, 20, 10)
+BASELINE_END = dt_time(9, 24, 30)
 SCAN_AT = dt_time(9, 25, 10)
 SCAN_END = dt_time(9, 30)
 FREEZE_AT = dt_time(15, 5)
@@ -47,6 +50,7 @@ class AuctionSurgeScheduler:
         self._is_trading_day = is_trading_day
         self._trading_cache: tuple[date, bool] | None = None
         self._preload_done: date | None = None
+        self._baseline_done: date | None = None
         self._scan_done: date | None = None
         self._freeze_done: date | None = None
         self._freeze_next: datetime | None = None
@@ -84,6 +88,14 @@ class AuctionSurgeScheduler:
                     self.scanner.preload_universe()
                 except Exception as exc:  # noqa: BLE001 — 扫描时会再试一次
                     logger.warning("auction_surge: 预热代码表失败: %s", exc)
+
+        if auto and BASELINE_AT <= t < BASELINE_END and self._baseline_done != today:
+            self._baseline_done = today
+            if self._trading(now):
+                try:
+                    self.scanner.capture_baseline_920()
+                except Exception as exc:  # noqa: BLE001 — 9:20 基线失败不阻断 9:25 出票
+                    logger.warning("auction_surge: 采集 9:20 竞价基线失败: %s", exc)
 
         if auto and SCAN_AT <= t < SCAN_END and self._scan_done != today:
             self._scan_done = today

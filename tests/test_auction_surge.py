@@ -43,7 +43,7 @@ def _cn(d: date, hh: int, mm: int, ss: int = 0) -> datetime:
 
 
 def _item(code: str, **kw) -> dict:
-    """默认值满足默认策略「轻度分歧反抽」全部条件。"""
+    """默认值满足默认策略「强势行业补涨低吸」所需竞价字段 (含单行单元测试增强字段)。"""
     base = {
         "thscode": code, "ticker": code.split(".")[0], "name": f"股票{code[:6]}",
         "auction_price": 10.0, "auction_pct": -1.2, "auction_volume": 2000,
@@ -54,6 +54,88 @@ def _item(code: str, **kw) -> dict:
     }
     base.update(kw)
     return base
+
+
+def _enriched_item(code: str, **kw) -> dict:
+    """带本地增强字段的行, 默认满足默认策略「行业+概念双共振低吸」。"""
+    row = normalize_row(_item(code))
+    row.update({
+        "industry": "半导体",
+        "ind_open_avg": 0.4,
+        "ind_rel_open": 0.5,
+        "rel_ind_open": -1.6,
+        "ind_strong_n": 3.0,
+        "top_concept": "光刻机",
+        "concept_open_avg": 0.6,
+        "concept_rel_open": 0.7,
+        "rel_concept_open": -1.8,
+        "concept_mean_rel_open": 0.4,
+        "concept_strong_n": 3.0,
+        "prev_pct": 1.5,
+        "ret_3d": 1.0,
+        "ret_5d": 2.0,
+        "ret_20d": 8.0,
+        "ma20_bias": 3.0,
+        "prev_turnover": 3.2,
+        "prev_amp": 3.5,
+        "prev_close_pos": 0.72,
+        "prev_amount": 250_000_000.0,
+        "prev_limit_ups": 0.0,
+        "prev2_limit_ups": 0.0,
+        "lu_20d": 1.0,
+        "calc_vol_ratio": 2.1,
+        "alpha_score": 74.0,
+        "signal_tags": "强势补涨",
+    })
+    row.update(kw)
+    return row
+
+
+def _seed_local_env(root: Path, codes: list[str], target_day: date, *, weak_n: int = 5) -> None:
+    """写入最小化的 ext_hy_ths、ext_gn_ths 与 kline_daily_enriched 供本地增强端到端测试。"""
+    import polars as pl
+
+    hy_dir = root / "ext_data" / "ext_hy_ths"
+    hy_dir.mkdir(parents=True, exist_ok=True)
+    weak_codes = [f"{609000 + i:06d}.SH" for i in range(weak_n)]
+    all_codes = list(codes) + weak_codes
+    pl.DataFrame({
+        "symbol": all_codes,
+        "所属同花顺行业": ["半导体"] * len(codes) + ["银行"] * weak_n,
+    }).write_parquet(hy_dir / "part.parquet")
+
+    gn_dir = root / "ext_data" / "ext_gn_ths"
+    gn_dir.mkdir(parents=True, exist_ok=True)
+    # 保证干净题材「光刻机」满足 8~150 只要求, 同时混入宽基噪声「融资融券」检验清洗逻辑
+    gn_syms = list(all_codes)
+    gn_vals = ["光刻机;融资融券"] * len(codes) + ["融资融券"] * weak_n
+    extra_pad = max(0, 8 - len(codes))
+    for i in range(extra_pad):
+        gn_syms.append(f"{608000 + i:06d}.SH")
+        gn_vals.append("光刻机;融资融券")
+    pl.DataFrame({
+        "symbol": gn_syms,
+        "所属概念": gn_vals,
+    }).write_parquet(gn_dir / "part.parquet")
+
+    # 写入 target_day 之前 5 个交易日的 kline_daily_enriched
+    kroot = root / "kline_daily_enriched"
+    for offset in range(5, 0, -1):
+        d = target_day - timedelta(days=offset)
+        folder = kroot / f"date={d.isoformat()}"
+        folder.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({
+            "symbol": all_codes,
+            "date": [d] * len(all_codes),
+            "open": [10.0] * len(all_codes),
+            "high": [10.2] * len(all_codes),
+            "low": [9.9] * len(all_codes),
+            "close": [10.12 if offset == 1 else 10.0] * len(all_codes),
+            "volume": [200_000.0] * len(all_codes),
+            "amount": [250_000_000.0] * len(all_codes),
+            "turnover_rate": [3.0] * len(all_codes),
+            "consecutive_limit_ups": [0] * len(all_codes),
+        }).write_parquet(folder / "part.parquet")
 
 
 class FakeFuyaoError(Exception):
@@ -103,46 +185,57 @@ def _universe(n: int) -> dict[str, dict]:
 # ───────────────────────────── strategy ─────────────────────────────
 
 def test_presets_validate_and_match_strategy_table():
-    assert [p["id"] for p in PRESETS] == ["preset_standard", "preset_relay", "preset_dip"]
+    assert [p["id"] for p in PRESETS] == [
+        "preset_sector_dip",
+        "preset_zt_pullback",
+        "preset_yang_wash",
+        "preset_relay_turn",
+        "preset_mainline_surge",
+    ]
     for p in PRESETS:
         assert validate_strategy(p)["preset"] is True
-    relay = preset_by_id("preset_relay")
-    assert {"field": "auction_unmatched", "op": "gt", "value": 0.0} in relay["conditions"]
-    assert relay["sort"] == {"field": "unmatched_amount", "desc": True}
+    mainline = preset_by_id("preset_mainline_surge")
+    assert {"field": "auction_unmatched", "op": "gt", "value": 0.0} in mainline["conditions"]
+    assert mainline["sort"] == {"field": "alpha_score", "desc": True}
 
 
 def test_base_filters_exclude_st_star_bj_suspended_and_cap():
-    s = compile_strategy(preset_by_id("preset_standard"))
-    good = normalize_row(_item("600001.SH"))
+    s = compile_strategy(preset_by_id("preset_sector_dip"))
+    good = _enriched_item("600001.SH")
     assert s.match(good)
-    assert not s.match(normalize_row(_item("600002.SH", name="*ST测试")))
-    assert not s.match(normalize_row(_item("300001.SZ")))
-    assert not s.match(normalize_row(_item("301001.SZ")))
-    assert not s.match(normalize_row(_item("302001.SZ")))
-    assert not s.match(normalize_row(_item("688001.SH")))
-    assert not s.match(normalize_row(_item("689009.SH")))
-    assert not s.match(normalize_row(_item("920001.BJ")))
-    assert not s.match(normalize_row(_item("430001.BJ")))
-    assert not s.match(normalize_row(_item("600003.SH", auction_volume=0)))
-    assert not s.match(normalize_row(_item("600004.SH", float_market_cap=1e9)))
-    assert not s.match(normalize_row(_item("600005.SH", float_market_cap=None)))
+    assert not s.match(_enriched_item("600002.SH", name="*ST测试"))
+    assert not s.match(_enriched_item("300001.SZ"))
+    assert not s.match(_enriched_item("301001.SZ"))
+    assert not s.match(_enriched_item("302001.SZ"))
+    assert not s.match(_enriched_item("688001.SH"))
+    assert not s.match(_enriched_item("689009.SH"))
+    assert not s.match(_enriched_item("920001.BJ"))
+    assert not s.match(_enriched_item("430001.BJ"))
+    assert not s.match(_enriched_item("600003.SH", auction_volume=0))
+    assert not s.match(_enriched_item("600004.SH", float_market_cap=1e9))
+    assert not s.match(_enriched_item("600005.SH", float_market_cap=None))
 
 
 def test_between_is_inclusive_and_missing_values_never_match():
-    s = compile_strategy(preset_by_id("preset_standard"))
-    assert s.match(normalize_row(_item("600001.SH", auction_pct=-2.5)))
-    assert s.match(normalize_row(_item("600001.SH", auction_pct=-0.6)))
-    assert not s.match(normalize_row(_item("600001.SH", auction_pct=-0.59)))
-    assert not s.match(normalize_row(_item("600001.SH", auction_pct=None)))
+    s = compile_strategy(preset_by_id("preset_sector_dip"))
+    assert s.match(_enriched_item("600001.SH", auction_pct=-3.5))
+    assert s.match(_enriched_item("600001.SH", auction_pct=0.5))
+    assert not s.match(_enriched_item("600001.SH", auction_pct=0.51))
+    assert not s.match(_enriched_item("600001.SH", auction_pct=None))
 
 
 def test_string_ops_and_validation_errors():
     raw = {"id": "u1", "name": "文本", "base": {},
-           "conditions": [{"field": "name", "op": "not_contains", "value": "退"}],
+           "conditions": [
+               {"field": "name", "op": "not_contains", "value": "退"},
+               {"field": "signal_tags", "op": "contains_any", "value": "首板弱转强,断板反包"},
+           ],
            "sort": {"field": "auction_pct"}}
     s = compile_strategy(raw)
-    assert s.match(normalize_row(_item("600001.SH", name="正常")))
-    assert not s.match(normalize_row(_item("600001.SH", name="退市整理")))
+    assert s.match(_enriched_item("600001.SH", name="正常", signal_tags="首板弱转强,主线共振"))
+    assert s.match(_enriched_item("600001.SH", name="正常", signal_tags="断板反包"))
+    assert not s.match(_enriched_item("600001.SH", name="正常", signal_tags="强势补涨"))
+    assert not s.match(_enriched_item("600001.SH", name="退市整理", signal_tags="首板弱转强"))
     with pytest.raises(ValueError):
         validate_strategy({**raw, "conditions": [{"field": "name", "op": "gt", "value": 1}]})
     with pytest.raises(ValueError):
@@ -176,8 +269,8 @@ def test_units_match_real_fuyao_sample():
         pingan["auction_turnover_pct"], abs=1e-4)
     # 未匹配金额(元) = 未匹配量(手) × 100 × 竞价价
     assert pingan["unmatched_amount"] == pytest.approx(-851.06 * 100 * 12.18)
-    # 流通市值按元: 20~200 亿区间外 (2348 亿) 被市值过滤剔除
-    base_only = {**preset_by_id("preset_standard"), "conditions": []}
+    # 流通市值按元: 30~600 亿区间外 (2348 亿) 被市值过滤剔除
+    base_only = {**preset_by_id("preset_sector_dip"), "conditions": []}
     assert not compile_strategy(base_only).match(pingan)
     assert compile_strategy(base_only).match({**pingan, "float_market_cap": 5e9})
 
@@ -208,9 +301,9 @@ def test_rank_sorts_desc_missing_last_and_limit():
 
 
 def test_filter_5600_rows_is_fast():
-    rows = [normalize_row(_item(f"{600000 + i:06d}.SH", auction_pct=(i % 10)))
+    rows = [_enriched_item(f"{600000 + i:06d}.SH", auction_pct=(i % 10) - 4)
             for i in range(5600)]
-    s = compile_strategy(preset_by_id("preset_standard"))
+    s = compile_strategy(preset_by_id("preset_sector_dip"))
     t0 = time.perf_counter()
     s.run(rows)
     assert time.perf_counter() - t0 < 0.5
@@ -271,29 +364,49 @@ def _scanner(tmp_path: Path, client: FakeClient, now: datetime):
 
 def test_scan_waits_for_ready_then_writes_picks_and_snapshot(tmp_path):
     items = _universe(150)
-    items["600010.SH"] = _item("600010.SH", auction_pct=9.9)  # 不满足
+    # 制造强行业(半导体均涨>+0.3%)与弱行业(银行)对比, 并让前 15 只相对行业折价 <= -1.0%
+    for i in range(15):
+        code = f"{600000 + i:06d}.SH"
+        items[code] = _item(code, auction_pct=-1.2)
+    for i in range(15, 150):
+        code = f"{600000 + i:06d}.SH"
+        items[code] = _item(code, auction_pct=1.8)
+    for i in range(40):
+        code = f"{609000 + i:06d}.SH"
+        items[code] = _item(code, auction_pct=-2.0)
+    _seed_local_env(tmp_path, [f"{600000 + i:06d}.SH" for i in range(150)], D1, weak_n=40)
     client = FakeClient(items, ts=_ts(D1), statuses=["pending", "pending"])
     store, scanner = _scanner(tmp_path, client, _cn(D1, 9, 25))
     st = scanner.run(trigger="auto", wait_until=_cn(D1, 9, 30))
     assert st["state"] == "done", st
-    assert st["counts"]["rows"] == 150 and st["counts"]["hits"] == 15
+    assert st["counts"]["rows"] == 190 and st["counts"]["hits"] == 8
     assert {"wait_ms", "fetch_ms", "ready_to_pick_ms", "persist_ms"} <= set(st["timings"])
     rec = store.read_picks(D1)
-    assert rec["strategy"]["id"] == "preset_standard" and len(rec["items"]) == 15
+    assert rec["strategy"]["id"] == "preset_sector_dip" and len(rec["items"]) == 8
+    assert rec["items"][0]["industry"] == "半导体"
+    assert "强势补涨" in rec["items"][0]["signal_tags"]
     assert store.has_snapshot(D1)
-    assert len(AuctionSurgeStore(tmp_path).read_snapshot(D1)) == 150
-    assert store.read_snapshot_meta(D1)["counts"]["rows"] == 150
+    assert len(AuctionSurgeStore(tmp_path).read_snapshot(D1)) == 190
+    assert store.read_snapshot_meta(D1)["counts"]["rows"] == 190
 
 
 def test_scan_accepts_real_final_status_after_open(tmp_path):
     """实测 fuyao 开盘后返回 auction_phase=closed / data_status=final。"""
+    items = _universe(3)
+    for i in range(5):
+        items[f"60900{i}.SH"] = _item(f"60900{i}.SH", auction_pct=-2.0)
+    # 加 10 只半导体高开股撑起行业均值, 让前 3 只满足相对行业折价
+    semi_codes = [f"{600000 + i:06d}.SH" for i in range(13)]
+    for i in range(3, 13):
+        items[f"{600000 + i:06d}.SH"] = _item(f"{600000 + i:06d}.SH", auction_pct=1.8)
+    _seed_local_env(tmp_path, semi_codes, D1)
 
     class Closed(FakeClient):
         def auction_snapshot(self, codes, stage="final"):
             data = super().auction_snapshot(codes, stage)
             return {**data, "auction_phase": "closed", "data_status": "final"}
 
-    store, scanner = _scanner(tmp_path, Closed(_universe(3), ts=_ts(D1, 14, 30)),
+    store, scanner = _scanner(tmp_path, Closed(items, ts=_ts(D1, 14, 30)),
                               _cn(D1, 14, 30))
     assert scanner.run(trigger="manual")["state"] == "done"
     assert len(store.read_picks(D1)["items"]) == 3
@@ -478,17 +591,21 @@ def test_next_trading_day_uses_calendar_and_fails_closed_on_gaps(tmp_path):
 
 def test_scheduler_runs_once_when_enabled_and_freezes(tmp_path):
     store = AuctionSurgeStore(tmp_path)
-    runs, freezes = [], []
+    runs, baselines, freezes = [], [], []
     scanner = SimpleNamespace(
         preload_universe=lambda: ["600001.SH"],
+        capture_baseline_920=lambda: baselines.append(True) or 1,
         run=lambda **kw: runs.append(kw),
     )
     perf = SimpleNamespace(freeze=lambda d: freezes.append(d) or 1)
     sch = AuctionSurgeScheduler(store, scanner, perf, is_trading_day=lambda _n: True)
     sch.tick(_cn(D1, 9, 25, 10))
-    assert runs == []  # 默认关闭
+    assert runs == [] and baselines == []  # 默认关闭
     store.save_settings({"auto_enabled": True})
     sch._scan_done = None
+    sch.tick(_cn(D1, 9, 20, 10))
+    sch.tick(_cn(D1, 9, 20, 15))
+    assert len(baselines) == 1  # 9:20:10 只采集一次基线
     sch.tick(_cn(D1, 9, 25, 9))
     assert runs == []  # 9:25:10 之前不触发
     sch.tick(_cn(D1, 9, 25, 10))
@@ -504,7 +621,11 @@ def test_scheduler_skips_holiday_and_late_start(tmp_path):
     store = AuctionSurgeStore(tmp_path)
     store.save_settings({"auto_enabled": True})
     runs = []
-    scanner = SimpleNamespace(preload_universe=lambda: [], run=lambda **kw: runs.append(kw))
+    scanner = SimpleNamespace(
+        preload_universe=lambda: [],
+        capture_baseline_920=lambda: 0,
+        run=lambda **kw: runs.append(kw),
+    )
     sch = AuctionSurgeScheduler(store, scanner, SimpleNamespace(freeze=lambda d: 1),
                                 is_trading_day=lambda _n: False)
     sch.tick(_cn(D1, 9, 26))
@@ -518,9 +639,17 @@ def test_scheduler_skips_holiday_and_late_start(tmp_path):
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
+    items = _universe(3)
+    semi_codes = [f"{600000 + i:06d}.SH" for i in range(13)]
+    for i in range(3, 13):
+        items[f"{600000 + i:06d}.SH"] = _item(f"{600000 + i:06d}.SH", auction_pct=1.8)
+    for i in range(5):
+        items[f"60900{i}.SH"] = _item(f"60900{i}.SH", auction_pct=-2.0)
+    _seed_local_env(tmp_path, semi_codes, D0)
     svc = AuctionSurgeService(tmp_path, lambda: FakeMarket([]))
     svc.scanner = AuctionScanner(
-        svc.store, AuctionFetcher(lambda: FakeClient(_universe(3), ts=_ts(D0))),
+        svc.store, AuctionFetcher(lambda: FakeClient(items, ts=_ts(D0))),
+        enricher=svc.enricher,
         available=lambda: (True, "ok"),
     )
     svc.performance = Performance(svc.store, lambda: FakeMarket([]),
@@ -544,13 +673,14 @@ def test_setup_registers_only_namespaced_routes():
     auction_surge.setup(registrar)
     paths = {r.path for router in registrar.routers for r in router.routes}
     assert f"{P}/picks" in paths
+    assert f"{P}/strategies/backtest" in paths
     # 外部扩展包要求接口全部位于 /api/extensions/<id>/ 下
     assert all(p.startswith(f"/api/extensions/{auction_surge.EXTENSION_ID}/") for p in paths)
 
 
 def test_api_strategy_crud_and_settings(client):
     r = client.get(f"{P}/strategies").json()
-    assert r["current"] == "preset_standard" and len(r["items"]) == 3
+    assert r["current"] == "preset_sector_dip" and len(r["items"]) == 5
     new = client.post(f"{P}/strategies", json={
         "name": "我的", "base": {"valid_trade": True},
         "conditions": [{"field": "auction_pct", "op": "gte", "value": 2}],
@@ -562,10 +692,10 @@ def test_api_strategy_crud_and_settings(client):
     bad = client.put(f"{P}/strategies/{new['id']}", json={**new, "conditions": [{"field": "x"}]})
     assert bad.status_code == 400
     assert client.delete(f"{P}/strategies/{new['id']}").json() == {"ok": True}
-    assert client.get(f"{P}/settings").json()["strategy_id"] == "preset_standard"
-    edited = {**preset_by_id("preset_dip"), "name": "改过"}
-    assert client.put(f"{P}/strategies/preset_dip", json=edited).json()["name"] == "改过"
-    assert client.post(f"{P}/strategies/preset_dip/reset").json()["name"] == "竞价承接低吸"
+    assert client.get(f"{P}/settings").json()["strategy_id"] == "preset_sector_dip"
+    edited = {**preset_by_id("preset_yang_wash"), "name": "改过"}
+    assert client.put(f"{P}/strategies/preset_yang_wash", json=edited).json()["name"] == "改过"
+    assert client.post(f"{P}/strategies/preset_yang_wash/reset").json()["name"] == "强阳洗盘承接"
 
 
 def test_api_picks_official_vs_recomputed_and_csv(client):
@@ -576,10 +706,15 @@ def test_api_picks_official_vs_recomputed_and_csv(client):
 
     r = client.get(f"{P}/picks").json()
     assert r["official"] is True and r["date"] == D0.isoformat() and len(r["items"]) == 3
+    assert r["market_summary"]["has_industry"] is True
+    assert r["market_summary"]["has_concept"] is True
+    assert r["market_summary"]["has_kline"] is True
+    assert r["market_summary"]["top_concepts"][0]["name"] == "光刻机"
+    assert r["items"][0]["top_concept"] == "光刻机"
     assert r["perf"]["t1_date"] == D1.isoformat() and r["items"][0]["t1"] is None
 
-    r2 = client.get(f"{P}/picks", params={"strategy_id": "preset_relay"}).json()
-    assert r2["source"] == "recomputed" and r2["record_strategy"]["id"] == "preset_standard"
+    r2 = client.get(f"{P}/picks", params={"strategy_id": "preset_mainline_surge"}).json()
+    assert r2["source"] == "recomputed" and r2["record_strategy"]["id"] == "preset_sector_dip"
     assert client.get(f"{P}/picks", params={"strategy_id": "nope"}).status_code == 404
     assert client.get(f"{P}/picks", params={"date": "2026/1/1"}).status_code == 400
 
@@ -591,7 +726,7 @@ def test_api_picks_official_vs_recomputed_and_csv(client):
     assert len(lines) == 4 and lines[1].endswith(",-,-,-")
 
     prev = client.post(f"{P}/strategies/preview",
-                       json={"strategy": preset_by_id("preset_standard")}).json()
+                       json={"strategy": preset_by_id("preset_sector_dip")}).json()
     assert prev["count"] == 3
 
 
@@ -612,7 +747,9 @@ def test_share_package_installs_and_seeds_strategies(tmp_path, monkeypatch):
         lambda: b"export default {id:'custom.auction_surge',apiVersion:1,routes:[]}",
     )
     base_ver = str(share._manifest()["version"]).split("+", 1)[0]
-    mine = validate_strategy({**preset_by_id("preset_dip"), "id": "user_mine", "name": "我的策略"})
+    mine = validate_strategy(
+        {**preset_by_id("preset_yang_wash"), "id": "user_mine", "name": "我的策略"}
+    )
     name, data = share.build_package(auction_surge.EXTENSION_ID, [mine])
     assert name.startswith(f"auction-surge-{base_ver}_share.") and name.endswith(".zip")
 
@@ -631,7 +768,10 @@ def test_share_package_installs_and_seeds_strategies(tmp_path, monkeypatch):
         with TestClient(app) as c:
             items = c.get(f"{P}/strategies").json()["items"]
             assert items[0]["name"] == "我的策略"
-            assert {"preset_standard", "preset_relay", "preset_dip"} <= {i["id"] for i in items}
+            assert {
+                "preset_sector_dip", "preset_zt_pullback", "preset_yang_wash",
+                "preset_relay_turn", "preset_mainline_surge",
+            } <= {i["id"] for i in items}
             # 已安装形态再「分享扩展包」: 复用已安装页面产物, 版本自动抬高, 能再次通过预检
             shared = c.get(f"{P}/share/package")
             assert shared.status_code == 200, shared.text
@@ -657,3 +797,201 @@ def test_api_scan_status_and_busy(client):
         assert client.post(f"{P}/scan", json={}).status_code == 409
     finally:
         client.svc.scanner._run_lock.release()
+
+
+# ───────────────────────── v1.1 增强与回测测试 ─────────────────────────
+
+def test_multi_signals_are_non_exclusive_and_include_920_delta():
+    from backend.enrich import compute_signals
+
+    # 同时命中 首板弱转强 + 竞价弱转强 + 主线共振
+    row = _enriched_item(
+        "600001.SH",
+        auction_pct=2.5,
+        prev_limit_ups=1.0,
+        prev_turnover=8.0,
+        ret_20d=15.0,
+        ind_rel_open=0.8,
+        ind_strong_n=4.0,
+        auction_delta_pct=1.4,
+        auction_amt_mult=1.8,
+    )
+    labels = [s["label"] for s in compute_signals(row)]
+    assert {"首板弱转强", "竞价弱转强", "主线共振"} <= set(labels)
+
+    # 竞价强转弱压制首板弱转强并给出风控警示
+    dump_row = {**row, "auction_delta_pct": -1.5}
+    dump_labels = [s["label"] for s in compute_signals(dump_row)]
+    assert "竞价强转弱" in dump_labels
+    assert "首板弱转强" not in dump_labels
+
+
+def test_store_migrates_v1_strategies_preserving_custom(tmp_path):
+    import json
+
+    store = AuctionSurgeStore(tmp_path)
+    store.root.mkdir(parents=True, exist_ok=True)
+    custom = {
+        "id": "user_keep", "name": "我的自选策略", "description": "", "preset": False,
+        "base": {"exclude_st": True, "valid_trade": True,
+                 "float_cap": {"enabled": False, "min": None, "max": None},
+                 "exclude_star_bj": False},
+        "conditions": [{"field": "auction_pct", "op": "gte", "value": 1.0}],
+        "sort": {"field": "auction_pct", "desc": True}, "limit": 10,
+    }
+    legacy = {**custom, "id": "preset_standard", "name": "旧预设", "preset": True}
+    (store.root / "strategies.json").write_text(
+        json.dumps({"version": 1, "items": [legacy, custom]}), encoding="utf-8",
+    )
+    (store.root / "settings.json").write_text(
+        json.dumps({"auto_enabled": True, "strategy_id": "preset_standard"}), encoding="utf-8",
+    )
+    items = store.list_strategies()
+    ids = [i["id"] for i in items]
+    assert "user_keep" in ids
+    assert "preset_standard" not in ids
+    assert "preset_sector_dip" in ids
+    assert store.load_settings()["strategy_id"] == "preset_sector_dip"
+
+
+def test_capture_baseline_920_computes_delta_on_final_scan(tmp_path):
+    live_items = {"600001.SH": _item("600001.SH", auction_pct=0.5, auction_amount=1_000_000)}
+    final_items = {"600001.SH": _item("600001.SH", auction_pct=2.1, auction_amount=2_500_000)}
+
+    class StageClient(FakeClient):
+        def auction_snapshot(self, codes, stage="final"):
+            src = live_items if stage == "live" else final_items
+            return {"timestamp": _ts(D1), "auction_phase": "final", "data_status": "ready",
+                    "item": [src[c] for c in codes if c in src]}
+
+    store, scanner = _scanner(tmp_path, StageClient(final_items, ts=_ts(D1)), _cn(D1, 9, 20, 10))
+    assert scanner.capture_baseline_920() == 1
+    assert scanner.run(trigger="manual")["state"] == "done"
+    snap = store.read_snapshot(D1)
+    assert snap[0]["auction_pct_920"] == pytest.approx(0.5)
+    assert snap[0]["auction_delta_pct"] == pytest.approx(1.6)
+    assert snap[0]["auction_amt_mult"] == pytest.approx(2.5)
+
+
+def test_frozen_close_backfills_missing_symbol_from_kline(tmp_path):
+    import polars as pl
+
+    store, perf, _, _ = _perf(tmp_path, _cn(D1, 10, 0), [])
+    # D0 冻结表里只有 600001.SH, 缺 600002.SH
+    store.write_closes(
+        D0,
+        [{"symbol": "600001.SH", "last_price": 10.5, "prev_close": 10.0, "pct": 0.05}],
+        {"date": D0.isoformat()},
+    )
+    prev_d = D0 - timedelta(days=1)
+    for d, c2 in ((prev_d, 10.0), (D0, 10.4)):
+        folder = tmp_path / "kline_daily" / f"date={d.isoformat()}"
+        folder.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({"symbol": ["600002.SH"], "close": [c2]}).write_parquet(
+            folder / "part.parquet"
+        )
+    data, status = perf.day_pct(D0, {"600001.SH", "600002.SH"})
+    assert status == "frozen"
+    assert data["600001.SH"] == pytest.approx(0.05)
+    assert data["600002.SH"] == pytest.approx(0.04)
+
+
+def test_backtest_api_runs_on_local_enriched_kline(tmp_path):
+    import polars as pl
+
+    # 构造 35 天最小化本地 kline_daily_enriched 验证 /strategies/backtest
+    codes = [f"{600000 + i:06d}.SH" for i in range(6)]
+    hy_dir = tmp_path / "ext_data" / "ext_hy_ths"
+    hy_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({"symbol": codes, "所属同花顺行业": ["半导体"] * 6}).write_parquet(
+        hy_dir / "part.parquet"
+    )
+    inst_dir = tmp_path / "instruments"
+    inst_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": codes, "name": [f"股{i}" for i in range(6)], "float_shares": [1e9] * 6,
+    }).write_parquet(inst_dir / "instruments.parquet")
+    start = date(2026, 9, 1)
+    for step in range(36):
+        d = start + timedelta(days=step)
+        folder = tmp_path / "kline_daily_enriched" / f"date={d.isoformat()}"
+        folder.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame({
+            "symbol": codes, "date": [d] * 6,
+            "open": [10.0] * 6, "high": [10.3] * 6, "low": [9.9] * 6, "close": [10.1] * 6,
+            "volume": [100_000.0] * 6, "amount": [2e8] * 6,
+            "turnover_rate": [3.0] * 6, "consecutive_limit_ups": [0] * 6,
+        }).write_parquet(folder / "part.parquet")
+
+    svc = AuctionSurgeService(tmp_path, lambda: FakeMarket([]))
+    strat = {
+        "id": "u_bt", "name": "回测测试",
+        "base": {"exclude_st": True, "valid_trade": True, "exclude_star_bj": True},
+        "conditions": [
+            {"field": "auction_pct", "op": "between", "value": -3.0, "value2": 3.0},
+            {"field": "unmatched_amount", "op": "gt", "value": 0},  # 纯盘口字段会被跳过并提示
+        ],
+        "sort": {"field": "alpha_score", "desc": True}, "limit": 5,
+    }
+    res = svc.backtest(strat, max_days=120)
+    assert res["total_days"] >= 10
+    assert "unmatched_amount" in res["skipped_fields"]
+    assert res["d232"]["picks"] > 0
+    assert res["d232"]["t0"] is not None
+
+
+def test_concept_cleaning_clipped_mean_and_dual_resonance_scoring(tmp_path):
+    import polars as pl
+
+    from backend.enrich import LocalEnricher, compute_alpha_score
+
+    # 1) 清洗宽基/大杂烩概念与过小概念 (<8只), 仅保留 8~150 只干净细分题材
+    codes = [f"{600000 + i:06d}.SH" for i in range(10)]
+    weak_codes = [f"{609000 + i:06d}.SH" for i in range(6)]
+    hy_dir = tmp_path / "ext_data" / "ext_hy_ths"
+    hy_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": codes + weak_codes,
+        "所属同花顺行业": ["半导体"] * 10 + ["银行"] * 6,
+    }).write_parquet(hy_dir / "part.parquet")
+    gn_dir = tmp_path / "ext_data" / "ext_gn_ths"
+    gn_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": codes + weak_codes,
+        "所属概念": [
+            "融资融券;国企改革;光刻机" + (";极小概念" if i < 3 else "")
+            for i in range(10)
+        ] + ["融资融券;高股息精选"] * 6,
+    }).write_parquet(gn_dir / "part.parquet")
+
+    enr = LocalEnricher(tmp_path)
+    gn_map = enr.load_concept_map()
+    assert gn_map[codes[0]] == ("光刻机",)
+    assert weak_codes[0] not in gn_map  # 宽基标签已清洗
+
+    # 2) 截尾均值 [-5%, +5%] 防止一只 +10% 一字板把板块均值拉偏
+    rows = [
+        normalize_row(_item(codes[0], auction_pct=10.0)),  # 截尾为 +5.0%
+        *[normalize_row(_item(c, auction_pct=1.0)) for c in codes[1:]],
+        *[normalize_row(_item(c, auction_pct=-1.0)) for c in weak_codes],
+    ]
+    erows, summary = enr.enrich_rows(rows, D0)
+    by_code = {r["thscode"]: r for r in erows}
+    # (5.0 + 9 * 1.0) / 10 = 1.40 (非截尾则是 1.90)
+    assert by_code[codes[1]]["concept_open_avg"] == pytest.approx(1.4, abs=0.01)
+    assert by_code[codes[1]]["ind_open_avg"] == pytest.approx(1.4, abs=0.01)
+    assert summary["top_concepts"][0]["name"] == "光刻机"
+
+    # 3) 双共振奖励与极低竞价额流动性惩罚
+    high_liq = _enriched_item(
+        "600001.SH", ind_rel_open=0.5, concept_rel_open=0.6, concept_mean_rel_open=0.4,
+        auction_amount=5_000_000.0,
+    )
+    low_liq = {**high_liq, "auction_amount": 300_000.0}
+    no_gn = {
+        **high_liq, "top_concept": "", "concept_rel_open": None,
+        "rel_concept_open": None, "concept_mean_rel_open": None,
+    }
+    assert compute_alpha_score(high_liq, []) > compute_alpha_score(low_liq, []) + 7.0
+    assert compute_alpha_score(high_liq, []) > compute_alpha_score(no_gn, [])
+

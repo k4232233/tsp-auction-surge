@@ -3,7 +3,7 @@
 目录::
 
     settings.json                    定时开关 / 当前选中策略
-    strategies.json                  策略列表 (首次由预设或分享包种子初始化)
+    strategies.json                  策略列表 (首次由预设或分享包种子初始化; v2 自动迁移新预设)
     snapshots/<date>.parquet         9:25 全标的竞价快照 (不可变, 重扫需 force)
     snapshots/<date>.meta.json       快照元数据 (阶段 / 条数 / 失败批次 / 耗时)
     picks/<date>.json                当日正式出票记录 (含当时策略定义副本)
@@ -27,15 +27,24 @@ from typing import Any
 
 import polars as pl
 
-from .fields import ALL_FIELDS
-from .strategy import DEFAULT_STRATEGY_ID, default_strategies, preset_by_id, validate_strategy
+from .fields import SNAPSHOT_STORAGE_FIELDS
+from .strategy import (
+    DEFAULT_STRATEGY_ID,
+    LEGACY_PRESET_IDS,
+    PRESET_IDS,
+    default_strategies,
+    preset_by_id,
+    validate_strategy,
+)
 
 _DATE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.(parquet|json)$")
 _SNAPSHOT_CACHE_SIZE = 4
+_STRATEGIES_VERSION = 3
 SEED_FILE = Path(__file__).with_name("seed_strategies.json")
 
 _SNAPSHOT_SCHEMA = {
-    name: (pl.Utf8 if dtype == "string" else pl.Float64) for name, dtype, _, _ in ALL_FIELDS
+    name: (pl.Utf8 if dtype == "string" else pl.Float64)
+    for name, dtype, _, _ in SNAPSHOT_STORAGE_FIELDS
 }
 
 
@@ -98,7 +107,7 @@ class AuctionSurgeStore:
 
     # ------------------------------------------------------------ strategies
     def _seed_strategies(self) -> list[dict[str, Any]]:
-        """首次初始化: 分享包自带的种子策略优先, 否则用三个预设。"""
+        """首次初始化: 分享包自带的种子策略优先, 否则用新版 5 套实证预设。"""
         seed = _read_json(SEED_FILE)
         items = seed.get("items") if isinstance(seed, dict) else None
         out: list[dict[str, Any]] = []
@@ -117,16 +126,32 @@ class AuctionSurgeStore:
             items = raw.get("items") if isinstance(raw, dict) else None
             if not isinstance(items, list):
                 seeded = self._seed_strategies()
-                _atomic_write_json(path, {"version": 1, "items": seeded})
+                self._write_strategies(seeded)
                 return copy.deepcopy(seeded)
+            ver = int(raw.get("version") or 1) if isinstance(raw, dict) else 1
             out = []
             for item in items:
                 with contextlib.suppress(ValueError):
                     out.append(validate_strategy(item))
+            if ver < _STRATEGIES_VERSION:
+                # 预设版本升级: 完整保留用户新建策略, 用最新实证预设替换旧版内置预设
+                drop_ids = LEGACY_PRESET_IDS | PRESET_IDS
+                custom = [s for s in out if s["id"] not in drop_ids]
+                known = {s["id"] for s in custom}
+                migrated = custom + [p for p in default_strategies() if p["id"] not in known]
+                self._write_strategies(migrated)
+                settings = self.load_settings()
+                if settings["strategy_id"] in LEGACY_PRESET_IDS:
+                    settings["strategy_id"] = DEFAULT_STRATEGY_ID
+                    _atomic_write_json(self.root / "settings.json", settings)
+                return copy.deepcopy(migrated)
             return out
 
     def _write_strategies(self, items: list[dict[str, Any]]) -> None:
-        _atomic_write_json(self.root / "strategies.json", {"version": 1, "items": items})
+        _atomic_write_json(
+            self.root / "strategies.json",
+            {"version": _STRATEGIES_VERSION, "items": items},
+        )
 
     def get_strategy(self, strategy_id: str) -> dict[str, Any] | None:
         for s in self.list_strategies():

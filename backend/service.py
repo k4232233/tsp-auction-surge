@@ -1,4 +1,4 @@
-"""竞价异动扩展服务门面: 组装存储 / 扫描 / 涨跌统计 / 调度, 供路由调用。"""
+"""竞价异动扩展服务门面: 组装存储 / 增强与回测 / 扫描 / 涨跌统计 / 调度, 供路由调用。"""
 from __future__ import annotations
 
 import csv
@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from .enrich import LocalEnricher
 from .fields import ALL_FIELDS
 from .performance import Performance, auction_ratio
 from .scanner import AuctionScanner, ScanBusyError
@@ -36,9 +37,31 @@ def _stats(items: list[dict[str, Any]], key: str) -> dict[str, Any]:
 class AuctionSurgeService:
     def __init__(self, data_dir: Path, market_factory: Callable[[], Any]) -> None:
         self.store = AuctionSurgeStore(data_dir)
-        self.scanner = AuctionScanner(self.store)
+        self.enricher = LocalEnricher(data_dir)
+        self.scanner = AuctionScanner(self.store, enricher=self.enricher)
         self.performance = Performance(self.store, market_factory)
         self.scheduler = AuctionSurgeScheduler(self.store, self.scanner, self.performance)
+        self._enriched_cache: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] = {}
+        self._enriched_lock = threading.Lock()
+
+    def _enriched_snapshot(
+        self, day: date,
+    ) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None]:
+        rows = self.store.read_snapshot(day)
+        if rows is None:
+            return None, None
+        key = f"{day.isoformat()}:{len(rows)}:{id(rows)}"
+        with self._enriched_lock:
+            cached = self._enriched_cache.get(key)
+            if cached is not None:
+                return cached
+        enriched, summary = self.enricher.enrich_rows(rows, day)
+        with self._enriched_lock:
+            if len(self._enriched_cache) >= 6:
+                oldest = next(iter(self._enriched_cache))
+                del self._enriched_cache[oldest]
+            self._enriched_cache[key] = (enriched, summary)
+        return enriched, summary
 
     # ------------------------------------------------------------ scan
     def start_manual_scan(self, *, force: bool) -> dict[str, Any]:
@@ -73,27 +96,50 @@ class AuctionSurgeService:
         if day is None:
             if not all_dates:
                 return {"date": None, "dates": all_dates, "items": [], "official": False,
-                        "partial": False,
+                        "partial": False, "market_summary": None,
                         "strategy": None, "stats": {}, "perf": {}, "source": "none"}
             day = date.fromisoformat(all_dates[0]["date"])
 
+        # 确保 v1 → v2 策略迁移先执行再读 settings
+        self.store.list_strategies()
         sid = strategy_id or self.store.load_settings()["strategy_id"]
         record = self.store.read_picks(day)
         record_sid = (record or {}).get("strategy", {}).get("id")
+        enriched_rows, market_summary = self._enriched_snapshot(day)
+
         items: list[dict[str, Any]]
         if record is not None and record_sid == sid and not recompute:
-            items = [dict(i) for i in record.get("items") or []]
+            raw_items = [dict(i) for i in record.get("items") or []]
+            # 若历史正式出票记录缺少新版增强字段/信号标签, 用当天增强快照补齐展示
+            if enriched_rows is not None and raw_items:
+                by_code = {r["thscode"]: r for r in enriched_rows}
+                items = []
+                for it in raw_items:
+                    enr = by_code.get(it.get("thscode"))
+                    if enr is not None:
+                        merged = {**enr, **it}
+                        merged.setdefault("signals", enr.get("signals", []))
+                        if not merged.get("signals"):
+                            merged["signals"] = enr.get("signals", [])
+                        if not merged.get("signal_tags"):
+                            merged["signal_tags"] = enr.get("signal_tags", "")
+                        if merged.get("alpha_score") is None:
+                            merged["alpha_score"] = enr.get("alpha_score")
+                        items.append(merged)
+                    else:
+                        items.append(it)
+            else:
+                items = raw_items
             strategy = record.get("strategy")
             source = "official"
         else:
             strategy = self.store.get_strategy(sid)
             if strategy is None:
                 raise KeyError(sid)
-            rows = self.store.read_snapshot(day)
-            if rows is None:
+            if enriched_rows is None:
                 items, source = [], "no_snapshot"
             else:
-                items, source = compile_strategy(strategy).run(rows), "recomputed"
+                items, source = compile_strategy(strategy).run(enriched_rows), "recomputed"
 
         perf = self.performance.evaluate(
             day, [i["thscode"] for i in items],
@@ -116,6 +162,7 @@ class AuctionSurgeService:
             "items": items,
             "perf": {k: perf[k] for k in ("t0_status", "t1_status", "t1_date")},
             "stats": {k: _stats(items, k) for k in ("t0", "t1", "total")},
+            "market_summary": market_summary,
             "snapshot_meta": self.store.read_snapshot_meta(day),
         }
 
@@ -126,11 +173,14 @@ class AuctionSurgeService:
             if not snaps:
                 return {"date": None, "count": 0, "items": []}
             day = date.fromisoformat(snaps[-1])
-        rows = self.store.read_snapshot(day)
-        if rows is None:
+        enriched_rows, _ = self._enriched_snapshot(day)
+        if enriched_rows is None:
             return {"date": day.isoformat(), "count": 0, "items": []}
-        items = compiled.run(rows)
+        items = compiled.run(enriched_rows)
         return {"date": day.isoformat(), "count": len(items), "items": items[:50]}
+
+    def backtest(self, strategy: dict[str, Any], *, max_days: int = 232) -> dict[str, Any]:
+        return self.enricher.backtest_strategy(strategy, max_days=max_days)
 
     # ------------------------------------------------------------ export
     def export_csv(self, start: date | None, end: date | None,

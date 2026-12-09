@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Copy, Eye, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react'
+import { BarChart3, Copy, Eye, Loader2, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react'
 import { Modal } from './host/Modal'
 import {
   surgeApi, surgeKeys,
-  type Condition, type FieldMeta, type Meta, type NumericOp, type Strategy, type StringOp,
+  type BacktestResult, type BacktestStats, type Condition, type FieldMeta, type Meta,
+  type NumericOp, type Strategy, type StringOp,
 } from './client'
 
 const YI = 100_000_000
@@ -77,12 +78,26 @@ interface Props {
   initial: Strategy
   /** 预览命中数用的快照日期 (当前查看日) */
   previewDate?: string
+  /** 打开后立即执行历史回测 */
+  autoBacktest?: boolean
   onClose: () => void
   onSaved: (s: Strategy) => void
   onDeleted: (id: string) => void
 }
 
-export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, onDeleted }: Props) {
+function fmtBtPct(v: number | null): string {
+  if (v == null || !Number.isFinite(v)) return '-'
+  return `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
+}
+
+function btCls(v: number | null): string {
+  if (v == null || v === 0) return 'text-[#7b6e97]'
+  return v > 0 ? 'text-[#ff4d7d]' : 'text-[#2ee6a8]'
+}
+
+export function StrategyEditor({
+  meta, initial, previewDate, autoBacktest, onClose, onSaved, onDeleted,
+}: Props) {
   const qc = useQueryClient()
   // 编辑态按输入单位 (万元) 展示, 提交时换回存储单位 (元)
   const toEdit = (s: Strategy) => convertConditions(structuredClone(s), meta.fields, false)
@@ -90,6 +105,8 @@ export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, o
   const stored = () => convertConditions(draft, meta.fields, true)
   const [error, setError] = useState<string | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
+  const [btResult, setBtResult] = useState<BacktestResult | null>(null)
+  const [btWin, setBtWin] = useState<'d120' | 'd232'>('d232')
   const isNew = !initial.id
   const fields = meta.fields
   const byName = useMemo(() => new Map(fields.map(f => [f.name, f])), [fields])
@@ -113,7 +130,7 @@ export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, o
   })
   const reset = useMutation({
     mutationFn: () => surgeApi.resetStrategy(draft.id),
-    onSuccess: s => { setDraft(toEdit(s)); void invalidate() },
+    onSuccess: s => { setDraft(toEdit(s)); setBtResult(null); void invalidate() },
     onError: fail,
   })
   const remove = useMutation({
@@ -129,6 +146,19 @@ export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, o
     },
     onError: fail,
   })
+  const runBacktest = useMutation({
+    mutationFn: () => surgeApi.backtest({ ...stored(), id: draft.id || 'draft' }, 232),
+    onSuccess: r => {
+      setError(null)
+      setBtResult(r)
+    },
+    onError: fail,
+  })
+  useEffect(() => {
+    if (autoBacktest) runBacktest.mutate()
+    // 仅在打开时按需自动跑一次回测
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoBacktest])
   const busy = save.isPending || saveAs.isPending || reset.isPending || remove.isPending
 
   const patch = (p: Partial<Strategy>) => setDraft(d => ({ ...d, ...p }))
@@ -314,12 +344,134 @@ export function StrategyEditor({ meta, initial, previewDate, onClose, onSaved, o
         {error && (
           <div role="alert" className="k-banner-err px-3.5 py-2 text-[11.5px]">{error}</div>
         )}
+
+        {/* 内置 120/232 日历史回测结果面板 */}
+        {btResult && (() => {
+          const m: BacktestStats = btResult[btWin]
+          const splitRows: [string, BacktestStats][] = [
+            ['上半年 (样本内 IS)', btResult.is],
+            ['下半年 (样本外 OOS)', btResult.oos],
+            [`全样本 (${btResult.total_days}日)`, btResult.d232],
+          ]
+          return (
+            <div className="k-sub-card space-y-3 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BarChart3 className="h-3.5 w-3.5 text-[#ff8fc6]" />
+                  <span className="text-[12px] font-semibold text-[#f7f3ff]">
+                    TSP 本地日K历史回测 ({btResult.date_range[0]} ~ {btResult.date_range[1]})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setBtWin('d120')}
+                    className={`h-6 rounded-md px-2 text-[11px] font-medium transition-colors ${
+                      btWin === 'd120'
+                        ? 'bg-[#ff66b2]/20 text-[#ff8fc6] border border-[#ff66b2]/50'
+                        : 'border border-[#e0ceff]/10 text-[#b6a8cf] hover:text-white'
+                    }`}
+                  >
+                    近 120 日
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBtWin('d232')}
+                    className={`h-6 rounded-md px-2 text-[11px] font-medium transition-colors ${
+                      btWin === 'd232'
+                        ? 'bg-[#ff66b2]/20 text-[#ff8fc6] border border-[#ff66b2]/50'
+                        : 'border border-[#e0ceff]/10 text-[#b6a8cf] hover:text-white'
+                    }`}
+                  >
+                    近 1 年 ({btResult.total_days}日)
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="rounded-lg border border-[#e0ceff]/10 bg-[#0c0815]/60 px-2.5 py-2">
+                  <div className="text-[10.5px] text-[#7b6e97]">T+0 均值 / 胜率</div>
+                  <div className={`k-num mt-0.5 text-[16px] font-bold ${btCls(m.t0)}`}>{fmtBtPct(m.t0)}</div>
+                  <div className="k-num text-[10px] text-[#7b6e97]">
+                    胜率 {m.t0_win == null ? '-' : `${m.t0_win}%`} · 超额 {fmtBtPct(m.t0_ex)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#e0ceff]/10 bg-[#0c0815]/60 px-2.5 py-2">
+                  <div className="text-[10.5px] text-[#7b6e97]">T+1 盘中冲高&gt;1%</div>
+                  <div className="k-num mt-0.5 text-[16px] font-bold text-[#ff8fc6]">
+                    {m.max_t1_1pct == null ? '-' : `${m.max_t1_1pct}%`}
+                  </div>
+                  <div className="text-[10px] text-[#7b6e97]">次日早盘止盈参考</div>
+                </div>
+                <div className="rounded-lg border border-[#e0ceff]/10 bg-[#0c0815]/60 px-2.5 py-2">
+                  <div className="text-[10.5px] text-[#7b6e97]">总盈亏 (T+1收盘)</div>
+                  <div className={`k-num mt-0.5 text-[16px] font-bold ${btCls(m.tot)}`}>{fmtBtPct(m.tot)}</div>
+                  <div className="k-num text-[10px] text-[#7b6e97]">
+                    胜率 {m.tot_win == null ? '-' : `${m.tot_win}%`} · 超额 {fmtBtPct(m.tot_ex)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[#e0ceff]/10 bg-[#0c0815]/60 px-2.5 py-2">
+                  <div className="text-[10.5px] text-[#7b6e97]">日均出票 / 日超额</div>
+                  <div className="k-num mt-0.5 text-[16px] font-bold text-[#f7f3ff]">{m.per_day} 只</div>
+                  <div className="k-num text-[10px] text-[#7b6e97]">
+                    {m.days}天 · 跑赢 {m.day_ex_win == null ? '-' : `${m.day_ex_win}%`}天
+                  </div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-lg border border-[#e0ceff]/10 bg-[#0c0815]/50">
+                <table className="k-num w-full border-collapse text-right text-[11px]">
+                  <thead>
+                    <tr className="border-b border-[#e0ceff]/10 text-[10px] text-[#7b6e97]">
+                      <th className="px-2.5 py-1.5 text-left font-medium">样本区间</th>
+                      <th className="px-2 py-1.5 font-medium">天数/日均</th>
+                      <th className="px-2 py-1.5 font-medium">T+0 (胜率)</th>
+                      <th className="px-2 py-1.5 font-medium">T+0超额</th>
+                      <th className="px-2 py-1.5 font-medium">总盈亏</th>
+                      <th className="px-2.5 py-1.5 font-medium">冲高&gt;1%</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {splitRows.map(([lbl, r]) => (
+                      <tr key={lbl} className="border-b border-[#e0ceff]/5 last:border-b-0 text-[#b6a8cf]">
+                        <td className="px-2.5 py-1.5 text-left font-sans text-[#e9e0fb]">{lbl}</td>
+                        <td className="px-2 py-1.5">{r.days}天 / {r.per_day}只</td>
+                        <td className={`px-2 py-1.5 font-medium ${btCls(r.t0)}`}>
+                          {fmtBtPct(r.t0)} ({r.t0_win == null ? '-' : `${r.t0_win}%`})
+                        </td>
+                        <td className={`px-2 py-1.5 ${btCls(r.t0_ex)}`}>{fmtBtPct(r.t0_ex)}</td>
+                        <td className={`px-2 py-1.5 font-medium ${btCls(r.tot)}`}>{fmtBtPct(r.tot)}</td>
+                        <td className="px-2.5 py-1.5 text-[#ff8fc6]">
+                          {r.max_t1_1pct == null ? '-' : `${r.max_t1_1pct}%`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {btResult.skipped_fields.length > 0 && (
+                <div className="text-[10.5px] leading-relaxed text-[#7b6e97]">
+                  注：日K历史回测以开盘价近似 9:25 竞价价，已自动跳过纯盘口字段（
+                  {btResult.skipped_fields.map(f => byName.get(f)?.label ?? f).join('、')}
+                  ），这些条件在 9:25 实盘筛选时正常生效。
+                </div>
+              )}
+            </div>
+          )
+        })()}
       </div>
 
       {/* 弹窗底部操作栏 */}
       <div className="flex flex-wrap items-center gap-2 border-t border-[#e0ceff]/10 bg-[#0c0815]/55 px-5 py-3">
         <button type="button" className={surfaceBtnCls} disabled={runPreview.isPending} onClick={() => runPreview.mutate()}>
           <Eye className="h-3.5 w-3.5 text-[#38bdf8]" /> 预览命中
+        </button>
+        <button type="button" className={surfaceBtnCls} disabled={runBacktest.isPending} onClick={() => runBacktest.mutate()}>
+          {runBacktest.isPending
+            ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[#ff8fc6]" />
+            : <BarChart3 className="h-3.5 w-3.5 text-[#ff8fc6]" />}
+          历史回测
         </button>
         {preview && (
           <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#b6a8cf]">

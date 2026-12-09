@@ -2,12 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  BarChart3,
   ChevronDown,
+  Columns3,
   Download,
   Loader2,
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Share2,
   Sparkles,
@@ -20,7 +23,8 @@ import { CalendarDatePicker } from './CalendarDatePicker'
 import { KurumiEmblem } from './KurumiEmblem'
 import {
   surgeApi, surgeKeys,
-  type PerfStatus, type PickItem, type PicksResult, type ScanStatus, type Stat, type Strategy,
+  type PerfStatus, type PickItem, type PicksResult, type ScanStatus, type SignalBadge,
+  type Stat, type Strategy,
 } from './client'
 import { StrategyEditor, emptyStrategy } from './StrategyEditor'
 
@@ -40,6 +44,12 @@ export function fmtRet(v: number | null | undefined): string {
 export function fmtRawPct(v: unknown): string {
   if (typeof v !== 'number' || !Number.isFinite(v)) return '-'
   return `${v.toFixed(Math.abs(v) < 0.1 && v !== 0 ? 4 : 2)}%`
+}
+
+/** 带符号百分数 (+1.23% / -0.45%) */
+function fmtSignedPct(v: number | null): string {
+  if (v == null || !Number.isFinite(v)) return '-'
+  return `${v > 0 ? '+' : ''}${v.toFixed(2)}%`
 }
 
 function num(v: unknown): number | null {
@@ -63,14 +73,119 @@ function statusChipCls(s?: PerfStatus): string {
   return 'is-pending'
 }
 
-type SortKey = 'rank' | 'auction_pct' | 'auction_amount' | 'auction_yesterday_ratio_pct'
-  | 'auction_volume_ratio' | 'auction_turnover_pct' | 'auction_unmatched' | 'float_market_cap'
-  | 't0' | 't1' | 'total'
+type SortKey =
+  | 'rank'
+  | 'alpha_score'
+  | 'auction_price'
+  | 'auction_pct'
+  | 'rel_concept_open'
+  | 'rel_ind_open'
+  | 'concept_rel_open'
+  | 'concept_mean_rel_open'
+  | 'ind_rel_open'
+  | 'auction_delta_pct'
+  | 'auction_amount'
+  | 'calc_vol_ratio'
+  | 'auction_yesterday_ratio_pct'
+  | 'auction_volume_ratio'
+  | 'auction_turnover_pct'
+  | 'auction_unmatched'
+  | 'unmatched_amount'
+  | 'float_market_cap'
+  | 'prev_pct'
+  | 'prev_turnover'
+  | 't0'
+  | 't1'
+  | 'total'
+
+type OptionalColKey =
+  | 'top_concept'
+  | 'industry'
+  | 'alpha_score'
+  | 'auction_price'
+  | 'auction_pct'
+  | 'rel_concept_open'
+  | 'rel_ind_open'
+  | 'concept_rel_open'
+  | 'concept_mean_rel_open'
+  | 'ind_rel_open'
+  | 'auction_delta_pct'
+  | 'auction_amount'
+  | 'calc_vol_ratio'
+  | 'prev_pct'
+  | 'prev_turnover'
+  | 'auction_yesterday_ratio_pct'
+  | 'auction_volume_ratio'
+  | 'auction_turnover_pct'
+  | 'auction_unmatched'
+  | 'unmatched_amount'
+  | 'float_market_cap'
+
+interface ColDef {
+  key: OptionalColKey
+  label: string
+  sortKey?: SortKey
+  align?: 'left' | 'right'
+  defaultVisible: boolean
+  title?: string
+}
+
+const ALL_MIDDLE_COLS: ColDef[] = [
+  { key: 'top_concept', label: '领涨概念', align: 'left', defaultVisible: true, title: '当日涨幅最强的清洗后细分题材概念（8~150只成分股，无细分概念时回退显示所属行业）' },
+  { key: 'industry', label: '所属行业', align: 'left', defaultVisible: false, title: '同花顺所属行业' },
+  { key: 'alpha_score', label: '综合分', sortKey: 'alpha_score', defaultVisible: true, title: '行业+概念双共振、相对板块折溢价、筹码稳定度、流动性保护与盘口承接的 0~100 综合分' },
+  { key: 'auction_price', label: '竞价价', sortKey: 'auction_price', defaultVisible: false },
+  { key: 'auction_pct', label: '竞价涨幅', sortKey: 'auction_pct', defaultVisible: true },
+  { key: 'rel_concept_open', label: '相对概念', sortKey: 'rel_concept_open', defaultVisible: true, title: '个股竞价涨幅 − 领涨概念截尾均值(±5%)（负值代表相对强势概念折价）' },
+  { key: 'rel_ind_open', label: '相对行业', sortKey: 'rel_ind_open', defaultVisible: true, title: '个股竞价涨幅 − 所属行业截尾均值(±5%)（负值代表相对强行业折价）' },
+  { key: 'concept_rel_open', label: '概念强弱', sortKey: 'concept_rel_open', defaultVisible: false, title: '领涨概念截尾均值 − 全市场截尾均值' },
+  { key: 'concept_mean_rel_open', label: '概念综合', sortKey: 'concept_mean_rel_open', defaultVisible: false, title: '该股全部清洗后细分概念的截尾均值平均 − 全市场截尾均值' },
+  { key: 'ind_rel_open', label: '行业强弱', sortKey: 'ind_rel_open', defaultVisible: false, title: '所属行业截尾均值 − 全市场截尾均值' },
+  { key: 'auction_delta_pct', label: '9:20→9:25', sortKey: 'auction_delta_pct', defaultVisible: true, title: '不可撤单阶段竞价演变（9:25 涨幅 − 9:20 涨幅）' },
+  { key: 'auction_amount', label: '竞价额', sortKey: 'auction_amount', defaultVisible: true },
+  { key: 'calc_vol_ratio', label: '量比(5日)', sortKey: 'calc_vol_ratio', defaultVisible: true, title: '基于 TSP 本地近 5 日均量自算的竞价量比' },
+  { key: 'prev_pct', label: '昨涨 / 板', sortKey: 'prev_pct', defaultVisible: true },
+  { key: 'prev_turnover', label: '昨换手', sortKey: 'prev_turnover', defaultVisible: true },
+  { key: 'auction_yesterday_ratio_pct', label: '昨比', sortKey: 'auction_yesterday_ratio_pct', defaultVisible: false },
+  { key: 'auction_volume_ratio', label: '原始量比', sortKey: 'auction_volume_ratio', defaultVisible: false },
+  { key: 'auction_turnover_pct', label: '竞价换手', sortKey: 'auction_turnover_pct', defaultVisible: false },
+  { key: 'auction_unmatched', label: '未匹配量', sortKey: 'auction_unmatched', defaultVisible: false },
+  { key: 'unmatched_amount', label: '未匹配额', sortKey: 'unmatched_amount', defaultVisible: false },
+  { key: 'float_market_cap', label: '流通市值', sortKey: 'float_market_cap', defaultVisible: false },
+]
+
+const DEFAULT_VISIBLE_COLS = new Set<OptionalColKey>(
+  ALL_MIDDLE_COLS.filter(c => c.defaultVisible).map(c => c.key),
+)
+const COLS_STORAGE_KEY = 'tsp-as-visible-cols-v3'
+
+function loadVisibleCols(): Set<OptionalColKey> {
+  try {
+    const raw = window.localStorage.getItem(COLS_STORAGE_KEY)
+    if (!raw) return new Set(DEFAULT_VISIBLE_COLS)
+    const arr = JSON.parse(raw)
+    if (Array.isArray(arr)) {
+      const valid = new Set(ALL_MIDDLE_COLS.map(c => c.key))
+      const picked = arr.filter((k): k is OptionalColKey => typeof k === 'string' && valid.has(k as OptionalColKey))
+      if (picked.length > 0) return new Set(picked)
+    }
+  } catch { /* ignore storage errors */ }
+  return new Set(DEFAULT_VISIBLE_COLS)
+}
+
+const SIGNAL_ORDER = [
+  '首板弱转强', '连板加速', '断板反包', '竞价弱转强',
+  '强势补涨', '涨停回踩', '强阳洗盘', '主线共振',
+  '竞价强转弱', '追高警示', '核按钮风险', '爆量分歧',
+]
+const RISK_SIGNALS = new Set(['竞价强转弱', '追高警示', '核按钮风险', '爆量分歧'])
 
 const QUICK_SORTS: { key: SortKey; label: string }[] = [
   { key: 'rank', label: '默认序' },
+  { key: 'alpha_score', label: '综合分' },
   { key: 'auction_pct', label: '竞价涨幅' },
-  { key: 'auction_amount', label: '竞价额' },
+  { key: 'rel_concept_open', label: '相对概念' },
+  { key: 'rel_ind_open', label: '相对行业' },
   { key: 't0', label: 'T+0' },
   { key: 'total', label: '总盈亏' },
 ]
@@ -102,7 +217,7 @@ function StatCard({
     <div
       onMouseMove={onSpotlightMove}
       className={`k-kpi-card flex min-h-[116px] flex-col justify-between px-[17px] pb-3.5 pt-[15px] ${
-        highlight ? 'is-hero' : ''
+        highlight ? 'is-total' : ''
       }`}
     >
       <div className="flex items-center justify-between gap-2">
@@ -124,16 +239,26 @@ function StatCard({
 
       <div className="flex flex-col gap-1.5">
         <div className="k-meter-track">
-          <div className="k-meter-fill k-meter-win" style={{ width: `${winPct ?? 0}%` }} />
-          <div className="k-meter-fill k-meter-loss" style={{ width: `${lossPct}%` }} />
+          {winPct != null && (
+            <>
+              <div
+                className="k-meter-fill"
+                style={{
+                  width: `${winPct}%`,
+                  background: 'linear-gradient(90deg, #ff66b2, #ff4d7d)',
+                }}
+              />
+              {lossPct > 0 && (
+                <div
+                  className="k-meter-fill opacity-50"
+                  style={{ width: `${lossPct}%`, background: '#2ee6a8' }}
+                />
+              )}
+            </>
+          )}
         </div>
-        <div className="flex items-center justify-between text-[11px] text-[#7b6e97]">
-          <span>
-            {highlight ? '综合胜率 ' : '胜率 '}
-            <strong className="font-semibold text-[#b6a8cf]">
-              {winPct == null ? '-' : `${winPct}%`}
-            </strong>
-          </span>
+        <div className="k-num flex items-center justify-between text-[11px] text-[#7b6e97]">
+          <span>胜率 {winPct == null ? '-' : `${winPct}%`}</span>
           <span>样本 {stat?.n ?? 0}</span>
         </div>
       </div>
@@ -153,11 +278,27 @@ function pnlPillCls(v: number | null | undefined): string {
   return v > 0 ? 'k-pnl-pill k-pnl-bull' : 'k-pnl-pill k-pnl-bear'
 }
 
+function rowSignals(r: PickItem): SignalBadge[] {
+  if (!Array.isArray(r.signals)) return []
+  return r.signals.filter(
+    (s): s is SignalBadge => Boolean(s && typeof s === 'object' && typeof s.label === 'string'),
+  )
+}
+
+/** 排序展示信号: 风控警示靠前提醒，最多直接展示 3 个，其余折叠为 +N */
+function orderedSignals(sigs: SignalBadge[]): SignalBadge[] {
+  if (sigs.length <= 1) return sigs
+  return [...sigs].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === 'risk' ? -1 : 1
+    return SIGNAL_ORDER.indexOf(a.label) - SIGNAL_ORDER.indexOf(b.label)
+  })
+}
+
 function inAuctionWindow(): boolean {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
   }).format(new Date())
-  return parts >= '09:24' && parts <= '09:31'
+  return parts >= '09:20' && parts <= '09:31'
 }
 
 export function AuctionSurgePage() {
@@ -166,11 +307,14 @@ export function AuctionSurgePage() {
   const [sortKey, setSortKey] = useState<SortKey>('rank')
   const [sortDesc, setSortDesc] = useState(false)
   const [keyword, setKeyword] = useState('')
-  const [editing, setEditing] = useState<Strategy | null>(null)
+  const [activeSignal, setActiveSignal] = useState<string | null>(null)
+  const [visibleCols, setVisibleCols] = useState<Set<OptionalColKey>>(() => loadVisibleCols())
+  const [colMenuOpen, setColMenuOpen] = useState(false)
+  const [editing, setEditing] = useState<{ strategy: Strategy; autoBacktest?: boolean } | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-
   const searchRef = useRef<HTMLInputElement>(null)
   const segRef = useRef<HTMLDivElement>(null)
+  const colMenuRef = useRef<HTMLDivElement>(null)
   const [sliderStyle, setSliderStyle] = useState<{ left: number; width: number } | null>(null)
 
   const metaQ = useQuery({ queryKey: surgeKeys.meta(), queryFn: surgeApi.meta, staleTime: 30_000 })
@@ -204,40 +348,77 @@ export function AuctionSurgePage() {
     if (finishedAt) void qc.invalidateQueries({ queryKey: ['custom', 'auction-surge', 'picks'] })
   }, [finishedAt, qc])
 
-  // 按 "/" 快捷键快速聚焦搜索框
+  // 切换日期或策略时重置信号筛选
+  useEffect(() => {
+    setActiveSignal(null)
+  }, [date, currentId])
+
+  // 快捷键 `/` 聚焦搜索框，`Esc` 清空搜索或关闭列菜单
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== '/' || editing) return
-      const tag = (document.activeElement as HTMLElement | null)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
-      if (searchRef.current) {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
         e.preventDefault()
-        searchRef.current.focus()
+        searchRef.current?.focus()
+      } else if (e.key === 'Escape') {
+        if (colMenuOpen) setColMenuOpen(false)
+        else if (document.activeElement === searchRef.current) {
+          setKeyword('')
+          searchRef.current?.blur()
+        }
       }
     }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [editing])
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [colMenuOpen])
 
-  const measureSlider = useCallback(() => {
+  // 点击外部关闭列设置浮层
+  useEffect(() => {
+    if (!colMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (colMenuRef.current && !colMenuRef.current.contains(e.target as Node)) {
+        setColMenuOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [colMenuOpen])
+
+  const syncSlider = useCallback(() => {
     const wrap = segRef.current
     if (!wrap) return
-    const activeBtn = wrap.querySelector<HTMLButtonElement>('[data-active="true"]')
-    if (!activeBtn || activeBtn.offsetWidth === 0) {
+    const activeBtn = wrap.querySelector<HTMLButtonElement>('button[data-active="true"]')
+    if (!activeBtn) {
       setSliderStyle(null)
       return
     }
-    setSliderStyle({ left: activeBtn.offsetLeft - 3, width: activeBtn.offsetWidth })
+    setSliderStyle({ left: activeBtn.offsetLeft, width: activeBtn.offsetWidth })
   }, [])
 
   useLayoutEffect(() => {
-    measureSlider()
-  }, [sortKey, sortDesc, measureSlider])
+    syncSlider()
+  }, [sortKey, sortDesc, syncSlider])
 
   useEffect(() => {
-    window.addEventListener('resize', measureSlider)
-    return () => window.removeEventListener('resize', measureSlider)
-  }, [measureSlider])
+    window.addEventListener('resize', syncSlider)
+    return () => window.removeEventListener('resize', syncSlider)
+  }, [syncSlider])
+
+  const toggleCol = (key: OptionalColKey) => {
+    setVisibleCols(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      try { window.localStorage.setItem(COLS_STORAGE_KEY, JSON.stringify([...next])) } catch { /* ignore */ }
+      return next
+    })
+  }
+
+  const resetCols = () => {
+    const next = new Set(DEFAULT_VISIBLE_COLS)
+    setVisibleCols(next)
+    try { window.localStorage.removeItem(COLS_STORAGE_KEY) } catch { /* ignore */ }
+  }
 
   const settingsM = useMutation({
     mutationFn: (patch: Parameters<typeof surgeApi.saveSettings>[0]) => surgeApi.saveSettings(patch),
@@ -262,26 +443,56 @@ export function AuctionSurgePage() {
   const activeDate = picks?.date ?? ''
   const busy = Boolean(status?.busy) || scanM.isPending
 
-  const rawItems = picks?.items ?? []
+  const rawItems = useMemo(() => picks?.items ?? [], [picks?.items])
+
+  const localSignalCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const r of rawItems) {
+      for (const s of rowSignals(r)) {
+        counts[s.label] = (counts[s.label] ?? 0) + 1
+      }
+    }
+    return counts
+  }, [rawItems])
+
+  const presentSignals = useMemo(
+    () => SIGNAL_ORDER.filter(lbl => (localSignalCounts[lbl] ?? 0) > 0),
+    [localSignalCounts],
+  )
+
   const items = useMemo(() => {
     const q = keyword.trim().toLowerCase()
-    const filtered = q
-      ? rawItems.filter(r =>
-          r.name?.toLowerCase().includes(q)
-          || r.thscode.toLowerCase().includes(q)
-          || r.ticker?.toLowerCase().includes(q),
-        )
-      : [...rawItems]
-    if (sortKey === 'rank') return sortDesc ? filtered.reverse() : filtered
+    let list = rawItems
+    if (activeSignal) {
+      list = list.filter(r => rowSignals(r).some(s => s.label === activeSignal))
+    }
+    if (q) {
+      list = list.filter(r =>
+        r.name?.toLowerCase().includes(q)
+        || r.thscode.toLowerCase().includes(q)
+        || r.ticker?.toLowerCase().includes(q)
+        || String(r.top_concept ?? '').toLowerCase().includes(q)
+        || String(r.industry ?? '').toLowerCase().includes(q)
+        || String(r.signal_tags ?? '').toLowerCase().includes(q),
+      )
+    } else {
+      list = [...list]
+    }
+    if (sortKey === 'rank') return sortDesc ? [...list].reverse() : list
     const val = (r: PickItem) => num(r[sortKey])
-    return filtered.sort((a, b) => {
+    return [...list].sort((a, b) => {
       const x = val(a), y = val(b)
       if (x == null && y == null) return a.rank - b.rank
       if (x == null) return 1
       if (y == null) return -1
       return sortDesc ? y - x : x - y
     })
-  }, [rawItems, keyword, sortKey, sortDesc])
+  }, [rawItems, activeSignal, keyword, sortKey, sortDesc])
+
+  const activeMiddleCols = useMemo(
+    () => ALL_MIDDLE_COLS.filter(c => visibleCols.has(c.key)),
+    [visibleCols],
+  )
 
   const boardSplit = useMemo(() => {
     let main = 0, gem = 0, star = 0, bj = 0
@@ -308,7 +519,7 @@ export function AuctionSurgePage() {
 
   const onSort = (k: SortKey) => {
     if (k === sortKey) setSortDesc(d => !d)
-    else { setSortKey(k); setSortDesc(k !== 'rank') }
+    else { setSortKey(k); setSortDesc(k !== 'rank' && k !== 'rel_ind_open' && k !== 'rel_concept_open') }
   }
 
   const onScan = () => {
@@ -319,6 +530,7 @@ export function AuctionSurgePage() {
   }
 
   const perf = picks?.perf ?? {}
+  const mkt = picks?.market_summary ?? null
   const t0Hint = perf.t0_status ? STATUS_TEXT[perf.t0_status] : ''
   const t1Hint = perf.t1_status ? STATUS_TEXT[perf.t1_status] : ''
   const isLive = perf.t0_status === 'live' || perf.t1_status === 'live'
@@ -338,11 +550,11 @@ export function AuctionSurgePage() {
     : busy
       ? '竞价扫描进行中…'
       : isLive && autoEnabled
-        ? '9:25:10 自动就绪 · 盘中实时'
+        ? '09:20 基线 · 09:25:10 自动 · 盘中实时'
         : isLive
           ? '盘中实时追踪'
           : autoEnabled
-            ? '9:25:10 自动就绪'
+            ? '09:20 基线 · 09:25:10 自动就绪'
             : '手动扫描模式'
 
   const recomputedTip = picks?.record_strategy
@@ -353,18 +565,202 @@ export function AuctionSurgePage() {
     ? `当天 ${picks.picked_at.slice(11, 19)} 按「${picks.strategy?.name ?? ''}」正式出票`
     : '按当天正式出票记录展示'
 
+  const renderMiddleCell = (col: ColDef, r: PickItem) => {
+    switch (col.key) {
+      case 'top_concept': {
+        const gn = String(r.top_concept ?? '')
+        const indFull = String(r.industry ?? '')
+        const indShort = indFull.includes('-') ? indFull.split('-')[0] : indFull
+        const gnRel = num(r.concept_rel_open)
+        const gnTip = [
+          gn ? `领涨概念：${gn}${gnRel != null ? `（相对大盘 ${fmtSignedPct(gnRel)}）` : ''}` : '无8~150只细分题材概念',
+          indFull ? `所属行业：${indFull}` : '',
+        ].filter(Boolean).join('\n')
+        return (
+          <td key={col.key} className="px-2.5 py-2 text-left">
+            {gn ? (
+              <span className="k-gn-pill font-sans" title={gnTip}>{gn}</span>
+            ) : indShort ? (
+              <span className="k-ind-pill font-sans" title={gnTip}>{indShort}</span>
+            ) : (
+              <span className="text-[#7b6e97]">-</span>
+            )}
+          </td>
+        )
+      }
+      case 'industry': {
+        const full = String(r.industry ?? '')
+        const short = full.includes('-') ? full.split('-')[0] : full
+        return (
+          <td key={col.key} className="px-2.5 py-2 text-left">
+            {short ? (
+              <span className="k-ind-pill font-sans" title={full}>{short}</span>
+            ) : (
+              <span className="text-[#7b6e97]">-</span>
+            )}
+          </td>
+        )
+      }
+      case 'alpha_score': {
+        const sc = num(r.alpha_score)
+        return (
+          <td key={col.key} className="px-2.5 py-2 text-right">
+            {sc == null ? (
+              <span className="text-[#7b6e97]">-</span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
+                <span className={`font-bold ${sc >= 65 ? 'text-[#ff8fc6]' : 'text-[#d6c8f2]'}`}>
+                  {Math.round(sc)}
+                </span>
+                <span className="inline-block h-[4px] w-[30px] overflow-hidden rounded-full bg-white/[0.08]">
+                  <span
+                    className="block h-full rounded-full"
+                    style={{
+                      width: `${Math.max(8, Math.min(100, sc))}%`,
+                      background: 'linear-gradient(90deg, #a855f7, #ff66b2)',
+                    }}
+                  />
+                </span>
+              </span>
+            )}
+          </td>
+        )
+      }
+      case 'auction_price':
+        return (
+          <td key={col.key} className="px-2.5 py-2 text-right font-medium text-[#e9e0fb]">
+            {fmtPrice(num(r.auction_price))}
+          </td>
+        )
+      case 'auction_pct': {
+        const pctNum = num(r.auction_pct)
+        const pctW = pctNum != null
+          ? Math.min(100, Math.max(10, (Math.abs(pctNum) / maxAbsPct) * 100))
+          : 0
+        return (
+          <td key={col.key} className="px-2.5 py-2 text-right">
+            <div className="inline-flex min-w-[58px] flex-col items-end gap-[3px]">
+              <span className={`font-bold ${priceColorClass(pctNum)}`}>
+                {fmtSignedPct(pctNum)}
+              </span>
+              {pctNum != null && (
+                <div className="flex h-[2.5px] w-[46px] justify-end overflow-hidden rounded-full bg-white/[0.06]">
+                  <div
+                    className="h-full rounded-full opacity-75"
+                    style={{ width: `${pctW}%`, background: pctNum >= 0 ? '#ff4d7d' : '#2ee6a8' }}
+                  />
+                </div>
+              )}
+            </div>
+          </td>
+        )
+      }
+      case 'rel_concept_open': {
+        const v = num(r.rel_concept_open)
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right font-medium ${priceColorClass(v)}`}>
+            {fmtSignedPct(v)}
+          </td>
+        )
+      }
+      case 'rel_ind_open': {
+        const v = num(r.rel_ind_open)
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right font-medium ${priceColorClass(v)}`}>
+            {fmtSignedPct(v)}
+          </td>
+        )
+      }
+      case 'concept_rel_open': {
+        const v = num(r.concept_rel_open)
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right ${priceColorClass(v)}`}>
+            {fmtSignedPct(v)}
+          </td>
+        )
+      }
+      case 'concept_mean_rel_open': {
+        const v = num(r.concept_mean_rel_open)
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right ${priceColorClass(v)}`}>
+            {fmtSignedPct(v)}
+          </td>
+        )
+      }
+      case 'ind_rel_open': {
+        const v = num(r.ind_rel_open)
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right ${priceColorClass(v)}`}>
+            {fmtSignedPct(v)}
+          </td>
+        )
+      }
+      case 'auction_delta_pct': {
+        const v = num(r.auction_delta_pct)
+        const mult = num(r.auction_amt_mult)
+        return (
+          <td
+            key={col.key}
+            className={`px-2.5 py-2 text-right font-medium ${priceColorClass(v)}`}
+            title={mult != null ? `9:20→9:25 放量 ${mult.toFixed(2)} 倍` : undefined}
+          >
+            {fmtSignedPct(v)}
+          </td>
+        )
+      }
+      case 'auction_amount':
+        return <td key={col.key} className="px-2.5 py-2 text-right">{fmtBigNum(num(r.auction_amount))}</td>
+      case 'calc_vol_ratio': {
+        const v = num(r.calc_vol_ratio)
+        return <td key={col.key} className="px-2.5 py-2 text-right">{v == null ? '-' : v.toFixed(1)}</td>
+      }
+      case 'prev_pct': {
+        const v = num(r.prev_pct)
+        const lu = num(r.prev_limit_ups) ?? 0
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right ${priceColorClass(v)}`}>
+            <span>{fmtSignedPct(v)}</span>
+            {lu > 0 && <span className="k-lu-badge font-sans">{Math.round(lu)}板</span>}
+          </td>
+        )
+      }
+      case 'prev_turnover': {
+        const v = num(r.prev_turnover)
+        return <td key={col.key} className="px-2.5 py-2 text-right">{v == null ? '-' : `${v.toFixed(1)}%`}</td>
+      }
+      case 'auction_yesterday_ratio_pct':
+        return <td key={col.key} className="px-2.5 py-2 text-right">{fmtRawPct(r.auction_yesterday_ratio_pct)}</td>
+      case 'auction_volume_ratio': {
+        const v = num(r.auction_volume_ratio)
+        return <td key={col.key} className="px-2.5 py-2 text-right">{v == null ? '-' : v.toFixed(2)}</td>
+      }
+      case 'auction_turnover_pct':
+        return <td key={col.key} className="px-2.5 py-2 text-right">{fmtRawPct(r.auction_turnover_pct)}</td>
+      case 'auction_unmatched': {
+        const v = num(r.auction_unmatched)
+        return <td key={col.key} className={`px-2.5 py-2 text-right ${v == null ? '' : priceColorClass(v)}`}>{fmtBigNum(v)}</td>
+      }
+      case 'unmatched_amount': {
+        const v = num(r.unmatched_amount)
+        return <td key={col.key} className={`px-2.5 py-2 text-right ${v == null ? '' : priceColorClass(v)}`}>{fmtBigNum(v)}</td>
+      }
+      case 'float_market_cap':
+        return <td key={col.key} className="px-2.5 py-2 text-right">{fmtBigNum(num(r.float_market_cap))}</td>
+    }
+  }
+
   return (
     <div className="relative flex h-full flex-col overflow-y-auto">
       {/* 极光 + 微建筑点阵氛围背景层 */}
       <div className="k-ambient" aria-hidden="true" />
 
-      <div className="relative z-10 mx-auto flex w-full max-w-[1460px] flex-1 flex-col gap-3.5 px-4 py-4 sm:px-6">
+      <div className="relative z-10 mx-auto flex w-full max-w-[1480px] flex-1 flex-col gap-3.5 px-4 py-4 sm:px-6">
         {/* ==================== 1. 顶部命令栏 ==================== */}
         <PageHeader
           icon={<KurumiEmblem className="h-10 w-10" />}
           title="竞价异动"
           tag="KURUMI"
-          subtitle="9:25:10 集合竞价终态快照 · 策略实时筛选与 T+0 / T+1 收益追踪（15:05 收盘冻结）"
+          subtitle="09:20 不可撤单基线 · 09:25:10 终态出票 · 行业+概念双共振与 12 项盘前信号 · T+0 / T+1 收益追踪"
           status={
             <span className="k-live-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px]">
               <span className={pulseCls} />
@@ -486,7 +882,7 @@ export function AuctionSurgePage() {
             <div className="relative inline-flex items-center">
               <select
                 aria-label="出票策略"
-                className="k-select h-8 min-w-[172px] cursor-pointer pl-3 pr-8 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                className="k-select h-8 min-w-[184px] cursor-pointer pl-3 pr-8 text-[12px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                 value={currentId}
                 disabled={settingsM.isPending}
                 onChange={e => settingsM.mutate({ strategy_id: e.target.value })}
@@ -497,10 +893,21 @@ export function AuctionSurgePage() {
             </div>
             <button
               type="button"
+              aria-label="历史回测"
+              className={surfaceBtnCls}
+              disabled={!metaQ.data || !currentStrategy}
+              onClick={() => currentStrategy && setEditing({ strategy: currentStrategy, autoBacktest: true })}
+              title="对当前策略运行近 120 / 232 个交易日的 TSP 本地日K回测"
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-[#ff8fc6]" />
+              回测
+            </button>
+            <button
+              type="button"
               aria-label="编辑策略"
               className={surfaceBtnCls}
               disabled={!metaQ.data || !currentStrategy}
-              onClick={() => setEditing(currentStrategy ?? null)}
+              onClick={() => currentStrategy && setEditing({ strategy: currentStrategy })}
             >
               <Pencil className="h-3.5 w-3.5" />
               编辑
@@ -510,7 +917,7 @@ export function AuctionSurgePage() {
               aria-label="新建策略"
               className={surfaceBtnCls}
               disabled={!metaQ.data}
-              onClick={() => setEditing(emptyStrategy())}
+              onClick={() => setEditing({ strategy: emptyStrategy() })}
             >
               <Plus className="h-3.5 w-3.5 text-[#ff8fc6]" />
               新建
@@ -518,9 +925,143 @@ export function AuctionSurgePage() {
           </div>
         </section>
 
+        {/* ==================== 2.5 9:25 市场环境 · 领涨行业 · 盘前信号筛选条 ==================== */}
+        {(mkt || presentSignals.length > 0) && (
+          <section className="k-regime-strip k-anim-2 flex flex-col gap-2.5 px-4 py-3">
+            {mkt && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#e0ceff]/10 pb-2.5">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11.5px]">
+                  {mkt.red_ratio != null && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="text-[#7b6e97]">9:25 环境</span>
+                      <span className={`font-bold ${
+                        mkt.red_ratio >= 55 ? 'text-[#ff4d7d]' : mkt.red_ratio >= 38 ? 'text-[#f7f3ff]' : 'text-[#2ee6a8]'
+                      }`}>
+                        {mkt.red_ratio >= 55 ? '偏暖' : mkt.red_ratio >= 38 ? '震荡' : '偏冷 · 注意控仓'}
+                      </span>
+                    </span>
+                  )}
+                  {mkt.med_pct != null && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="text-[#7b6e97]">中位</span>
+                      <span className={`k-num font-bold ${priceColorClass(mkt.med_pct)}`}>
+                        {fmtSignedPct(mkt.med_pct)}
+                      </span>
+                    </span>
+                  )}
+                  {mkt.red_ratio != null && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="text-[#7b6e97]">红盘率</span>
+                      <span className="k-num font-semibold text-[#e9e0fb]">{mkt.red_ratio.toFixed(1)}%</span>
+                    </span>
+                  )}
+                  {(mkt.signals['首板弱转强'] ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="text-[#7b6e97]">首板弱转强</span>
+                      <span className="k-num font-semibold text-[#ff8fc6]">{mkt.signals['首板弱转强']}只</span>
+                    </span>
+                  )}
+                  {(mkt.signals['断板反包'] ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="text-[#7b6e97]">断板反包</span>
+                      <span className="k-num font-semibold text-[#c4b5fd]">{mkt.signals['断板反包']}只</span>
+                    </span>
+                  )}
+                </div>
+
+                {((mkt.top_concepts?.length ?? 0) > 0 || mkt.top_industries.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    {(mkt.top_concepts?.length ?? 0) > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-[#7b6e97]">领涨概念</span>
+                        {mkt.top_concepts!.map(gn => {
+                          const isOn = keyword.trim() === gn.name
+                          return (
+                            <button
+                              key={gn.name}
+                              type="button"
+                              onClick={() => setKeyword(isOn ? '' : gn.name)}
+                              title={`${gn.name}（细分题材 ${gn.count} 只有效股，高开≥1.5% 共 ${gn.strong_n} 只，相对大盘 ${fmtSignedPct(gn.rel)}）点击筛选`}
+                              className={`k-gn-chip inline-flex cursor-pointer items-center gap-1 px-2.5 py-0.5 text-[11px] ${isOn ? 'is-active' : ''}`}
+                            >
+                              <span>{gn.name}</span>
+                              <span className={`k-num font-bold ${priceColorClass(gn.avg)}`}>
+                                {fmtSignedPct(gn.avg)}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                    {mkt.top_industries.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] text-[#7b6e97]">领涨行业</span>
+                        {mkt.top_industries.map(ind => {
+                          const isOn = keyword.trim() === ind.name
+                          return (
+                            <button
+                              key={ind.full}
+                              type="button"
+                              onClick={() => setKeyword(isOn ? '' : ind.name)}
+                              title={`${ind.full}（成分股 ${ind.count} 只，高开≥1.5% 共 ${ind.strong_n} 只，相对大盘 ${fmtSignedPct(ind.rel)}）点击筛选`}
+                              className={`k-ind-chip inline-flex cursor-pointer items-center gap-1 px-2.5 py-0.5 text-[11px] ${isOn ? 'is-active' : ''}`}
+                            >
+                              <span>{ind.name}</span>
+                              <span className={`k-num font-bold ${priceColorClass(ind.avg)}`}>
+                                {fmtSignedPct(ind.avg)}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-[#7b6e97]">信号筛选</span>
+              <button
+                type="button"
+                onClick={() => setActiveSignal(null)}
+                className={`k-sig-filter inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] ${
+                  activeSignal === null ? 'is-active' : ''
+                }`}
+              >
+                <span>全部</span>
+                <span className="k-num rounded-full bg-white/10 px-1.5 text-[10px] text-[#f7f3ff]">
+                  {rawItems.length}
+                </span>
+              </button>
+              {presentSignals.map(lbl => {
+                const isRisk = RISK_SIGNALS.has(lbl)
+                const isOn = activeSignal === lbl
+                return (
+                  <button
+                    key={lbl}
+                    type="button"
+                    onClick={() => setActiveSignal(isOn ? null : lbl)}
+                    className={`k-sig-filter inline-flex items-center gap-1 px-2.5 py-0.5 text-[11px] ${
+                      isRisk ? 'is-risk' : ''
+                    } ${isOn ? 'is-active' : ''}`}
+                  >
+                    <span>{lbl}</span>
+                    <span className="k-num rounded-full bg-white/10 px-1.5 text-[10px]">
+                      {localSignalCounts[lbl]}
+                    </span>
+                  </button>
+                )
+              })}
+              {presentSignals.length === 0 && (
+                <span className="text-[11px] text-[#7b6e97]">当前名单暂无特殊信号标签</span>
+              )}
+            </div>
+          </section>
+        )}
+
         {/* ==================== 3. Bento 指标总览 ==================== */}
         <section className="k-anim-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {/* 出票数 */}
           <div
             onMouseMove={onSpotlightMove}
             className="k-kpi-card flex min-h-[116px] flex-col justify-between px-[17px] pb-3.5 pt-[15px]"
@@ -601,11 +1142,11 @@ export function AuctionSurgePage() {
                 竞价出票明细
               </h2>
               <span className="k-num rounded-full border border-[#e0ceff]/10 bg-white/[0.05] px-2 py-0.5 text-[11px] font-semibold text-[#b6a8cf]">
-                {keyword.trim() ? `${items.length} / ${rawItems.length}` : rawItems.length}
+                {keyword.trim() || activeSignal ? `${items.length} / ${rawItems.length}` : rawItems.length}
               </span>
               {currentStrategy?.description && (
                 <span
-                  className="hidden max-w-[360px] truncate text-[11.5px] text-[#7b6e97] xl:inline"
+                  className="hidden max-w-[340px] truncate text-[11.5px] text-[#7b6e97] xl:inline"
                   title={currentStrategy.description}
                 >
                   {currentStrategy.description}
@@ -613,7 +1154,7 @@ export function AuctionSurgePage() {
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               {/* 滑动胶囊分段排序器 */}
               <div ref={segRef} className="k-seg-control">
                 {sliderStyle && (
@@ -642,6 +1183,49 @@ export function AuctionSurgePage() {
                 })}
               </div>
 
+              {/* 列显示定制 */}
+              <div ref={colMenuRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="列设置"
+                  aria-expanded={colMenuOpen}
+                  onClick={() => setColMenuOpen(v => !v)}
+                  className="k-btn-surface inline-flex h-[30px] items-center gap-1.5 px-2.5 text-[11.5px] font-medium"
+                >
+                  <Columns3 className="h-3.5 w-3.5 text-[#c4b5fd]" />
+                  <span>列设置</span>
+                </button>
+                {colMenuOpen && (
+                  <div className="k-col-popover absolute right-0 top-[calc(100%+6px)] z-30 w-[240px] p-3">
+                    <div className="mb-2 flex items-center justify-between border-b border-[#e0ceff]/10 pb-2">
+                      <span className="text-[11.5px] font-semibold text-[#f7f3ff]">自定义展示列</span>
+                      <button
+                        type="button"
+                        onClick={resetCols}
+                        className="inline-flex items-center gap-1 text-[10.5px] text-[#ff8fc6] hover:underline"
+                      >
+                        <RotateCcw className="h-3 w-3" /> 恢复默认
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {ALL_MIDDLE_COLS.map(c => (
+                        <label
+                          key={c.key}
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-[11.5px] text-[#b6a8cf] hover:bg-white/[0.04] hover:text-[#f7f3ff]"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={visibleCols.has(c.key)}
+                            onChange={() => toggleCol(c.key)}
+                          />
+                          <span className="truncate">{c.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* 紧凑搜索框 */}
               {rawItems.length > 0 && (
                 <div className="relative inline-flex items-center">
@@ -651,7 +1235,7 @@ export function AuctionSurgePage() {
                     type="text"
                     value={keyword}
                     onChange={e => setKeyword(e.target.value)}
-                    placeholder="搜索代码或名称…"
+                    placeholder="搜索代码、名称、概念或行业…"
                     aria-label="筛选标的"
                     className="k-search-input h-[30px] w-[176px] pl-8 pr-7 text-[12px] focus:w-[216px]"
                   />
@@ -701,8 +1285,12 @@ export function AuctionSurgePage() {
               </div>
             ) : items.length === 0 ? (
               <div className="flex h-48 flex-col items-center justify-center gap-2.5 px-4 text-xs text-[#7b6e97]">
-                <span>未找到匹配「{keyword}」的标的</span>
-                <button type="button" className={surfaceBtnCls} onClick={() => setKeyword('')}>
+                <span>当前筛选条件下没有匹配标的</span>
+                <button
+                  type="button"
+                  className={surfaceBtnCls}
+                  onClick={() => { setKeyword(''); setActiveSignal(null) }}
+                >
                   清空筛选
                 </button>
               </div>
@@ -719,30 +1307,35 @@ export function AuctionSurgePage() {
                       #
                     </th>
                     <th className="k-sticky-2 px-3 py-2.5">标的</th>
-                    <th className="px-3 py-2.5 text-right">竞价价</th>
+                    {activeMiddleCols.map(c => (
+                      <th
+                        key={c.key}
+                        title={c.title}
+                        onClick={c.sortKey ? () => onSort(c.sortKey!) : undefined}
+                        aria-sort={c.sortKey && sortKey === c.sortKey ? (sortDesc ? 'descending' : 'ascending') : 'none'}
+                        className={`px-2.5 py-2.5 transition-colors ${
+                          c.align === 'left' ? 'text-left' : 'text-right'
+                        } ${c.sortKey ? 'cursor-pointer hover:text-[#f7f3ff]' : ''} ${
+                          c.sortKey && sortKey === c.sortKey ? 'text-[#ff8fc6]' : ''
+                        }`}
+                      >
+                        {c.label}{c.sortKey && sortKey === c.sortKey ? (sortDesc ? ' ↓' : ' ↑') : ''}
+                      </th>
+                    ))}
                     {(
                       [
-                        ['auction_pct', '竞价涨幅', false],
-                        ['auction_amount', '竞价额', false],
-                        ['auction_yesterday_ratio_pct', '昨比', false],
-                        ['auction_volume_ratio', '量比', false],
-                        ['auction_turnover_pct', '换手', false],
-                        ['auction_unmatched', '未匹配', false],
-                        ['float_market_cap', '流通市值', false],
-                        ['t0', 'T+0', true],
-                        ['t1', 'T+1', true],
-                        ['total', '总盈亏', true],
-                      ] as [SortKey, string, boolean][]
-                    ).map(([key, label, isPerf]) => (
+                        ['t0', 'T+0'],
+                        ['t1', 'T+1'],
+                        ['total', '总盈亏'],
+                      ] as [SortKey, string][]
+                    ).map(([key, label]) => (
                       <th
                         key={key}
                         onClick={() => onSort(key)}
                         aria-sort={sortKey === key ? (sortDesc ? 'descending' : 'ascending') : 'none'}
-                        className={`cursor-pointer px-3 py-2.5 text-right transition-colors hover:text-[#f7f3ff] ${
-                          isPerf ? 'k-perf-head' : ''
-                        } ${key === 't0' ? 'k-perf-start' : ''} ${
-                          key === 'total' ? 'pr-4' : ''
-                        } ${sortKey === key ? 'text-[#ff8fc6]' : ''}`}
+                        className={`k-perf-head cursor-pointer px-3 py-2.5 text-right transition-colors hover:text-[#f7f3ff] ${
+                          key === 't0' ? 'k-perf-start' : ''
+                        } ${key === 'total' ? 'pr-4' : ''} ${sortKey === key ? 'text-[#ff8fc6]' : ''}`}
                       >
                         {label}{sortKey === key ? (sortDesc ? ' ↓' : ' ↑') : ''}
                       </th>
@@ -752,12 +1345,9 @@ export function AuctionSurgePage() {
                 <tbody>
                   {items.map((r, rowIdx) => {
                     const tag = boardTag(r.thscode)
-                    const pctNum = num(r.auction_pct)
-                    const pctW = pctNum != null
-                      ? Math.min(100, Math.max(10, (Math.abs(pctNum) / maxAbsPct) * 100))
-                      : 0
-                    const vr = num(r.auction_volume_ratio)
-                    const unm = num(r.auction_unmatched)
+                    const sigs = orderedSignals(rowSignals(r))
+                    const shownSigs = sigs.slice(0, 3)
+                    const extraSigs = sigs.slice(3)
                     return (
                       <tr
                         key={r.thscode}
@@ -781,39 +1371,28 @@ export function AuctionSurgePage() {
                                   {tag.label}
                                 </span>
                               )}
+                              <span className="text-[10.5px] text-[#7b6e97]">{r.thscode}</span>
                             </div>
-                            <span className="text-[10.5px] text-[#7b6e97]">{r.thscode}</span>
-                          </div>
-                        </td>
-                        <td className="px-3 py-2 text-right font-medium text-[#e9e0fb]">
-                          {fmtPrice(num(r.auction_price))}
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          <div className="inline-flex min-w-[60px] flex-col items-end gap-[3px]">
-                            <span className={`font-bold ${priceColorClass(pctNum)}`}>
-                              {fmtRawPct(r.auction_pct)}
-                            </span>
-                            {pctNum != null && (
-                              <div className="flex h-[2.5px] w-[50px] justify-end overflow-hidden rounded-full bg-white/[0.06]">
-                                <div
-                                  className="h-full rounded-full opacity-75"
-                                  style={{
-                                    width: `${pctW}%`,
-                                    background: pctNum >= 0 ? '#ff4d7d' : '#2ee6a8',
-                                  }}
-                                />
+                            {shownSigs.length > 0 && (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1 font-sans">
+                                {shownSigs.map(s => (
+                                  <span key={s.label} className={`k-sig-cap k-sig-${s.tone}`}>
+                                    {s.label}
+                                  </span>
+                                ))}
+                                {extraSigs.length > 0 && (
+                                  <span
+                                    className="k-sig-cap border-[#e0ceff]/15 bg-white/[0.05] text-[#b6a8cf]"
+                                    title={sigs.map(s => s.label).join(' · ')}
+                                  >
+                                    +{extraSigs.length}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
                         </td>
-                        <td className="px-3 py-2 text-right">{fmtBigNum(num(r.auction_amount))}</td>
-                        <td className="px-3 py-2 text-right">{fmtRawPct(r.auction_yesterday_ratio_pct)}</td>
-                        <td className="px-3 py-2 text-right">{vr == null ? '-' : vr.toFixed(2)}</td>
-                        <td className="px-3 py-2 text-right">{fmtRawPct(r.auction_turnover_pct)}</td>
-                        <td className={`px-3 py-2 text-right ${unm == null ? '' : priceColorClass(unm)}`}>
-                          {fmtBigNum(unm)}
-                        </td>
-                        <td className="px-3 py-2 text-right">{fmtBigNum(num(r.float_market_cap))}</td>
+                        {activeMiddleCols.map(c => renderMiddleCell(c, r))}
                         <td className={`k-perf-start px-3 py-2 text-right font-semibold ${priceColorClass(r.t0)}`}>
                           {fmtRet(r.t0)}
                         </td>
@@ -834,7 +1413,7 @@ export function AuctionSurgePage() {
           {/* 底栏说明 */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e0ceff]/10 bg-[#0c0815]/45 px-4 py-2.5 text-[11px] text-[#7b6e97]">
             <span>
-              T+0 = 出票日现价 / 竞价价 − 1 · T+1 = 次一交易日现价 / 昨收 − 1（盘中实时，15:05 冻结）· 总盈亏 = (1+T+0)×(1+T+1)−1
+              相对概念/行业 = 个股竞价涨幅 − 板块截尾均值(±5%) · T+0 = 现价 / 竞价价 − 1 · T+1 = 次日现价 / 昨收 − 1 · 总盈亏 = (1+T+0)×(1+T+1)−1
             </span>
             <span className="hidden sm:inline">点击任意行打开个股详情</span>
           </div>
@@ -844,8 +1423,9 @@ export function AuctionSurgePage() {
       {editing && metaQ.data && (
         <StrategyEditor
           meta={metaQ.data}
-          initial={editing}
+          initial={editing.strategy}
           previewDate={activeDate || undefined}
+          autoBacktest={editing.autoBacktest}
           onClose={() => setEditing(null)}
           onSaved={s => { setEditing(null); settingsM.mutate({ strategy_id: s.id }) }}
           onDeleted={() => setEditing(null)}

@@ -260,6 +260,11 @@ class Performance:
     def day_pct(self, day: date, symbols: set[str]) -> tuple[dict[str, float | None], str]:
         frozen = self.store.read_closes(day, symbols)
         if frozen is not None:
+            missing = {s for s in symbols if frozen.get(s) is None}
+            if missing and day < self._clock().date():
+                fallback = self._kline_pct(day, missing)
+                if fallback:
+                    frozen = {**frozen, **{s: v for s, v in fallback.items() if v is not None}}
             return frozen, "frozen"
         now = self._clock()
         today = now.date()

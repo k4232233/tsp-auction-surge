@@ -27,10 +27,12 @@ from typing import Any
 from .fields import FIELD_TYPES, to_float
 
 NUMERIC_OPS = ("gt", "gte", "lt", "lte", "eq", "ne", "between")
-STRING_OPS = ("eq", "ne", "contains", "not_contains", "startswith", "not_startswith")
+STRING_OPS = (
+    "eq", "ne", "contains", "contains_any", "not_contains", "startswith", "not_startswith",
+)
 OP_LABELS = {
     "gt": ">", "gte": "≥", "lt": "<", "lte": "≤", "eq": "=", "ne": "≠",
-    "between": "介于", "contains": "包含", "not_contains": "不包含",
+    "between": "介于", "contains": "包含", "contains_any": "包含任一", "not_contains": "不包含",
     "startswith": "开头是", "not_startswith": "开头不是",
 }
 MAX_CONDITIONS = 40
@@ -39,12 +41,13 @@ MAX_DESC_LEN = 300
 MAX_STR_VALUE_LEN = 40
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
-DEFAULT_STRATEGY_ID = "preset_standard"
+DEFAULT_STRATEGY_ID = "preset_sector_dip"
+LEGACY_PRESET_IDS = frozenset({"preset_standard", "preset_relay", "preset_dip"})
 
 _DEFAULT_BASE: dict[str, Any] = {
     "exclude_st": True,
     "valid_trade": True,
-    "float_cap": {"enabled": True, "min": 5_000_000_000.0, "max": 60_000_000_000.0},
+    "float_cap": {"enabled": True, "min": 3_000_000_000.0, "max": 60_000_000_000.0},
     "exclude_star_bj": True,
 }
 
@@ -67,57 +70,105 @@ def _cond(field: str, op: str, value: Any, value2: Any = None) -> dict[str, Any]
 
 PRESETS: tuple[dict[str, Any], ...] = (
     {
-        "id": "preset_standard",
-        "name": "轻度分歧反抽",
-        "description": "默认推荐。小幅低开洗盘、无恐慌放量、尾盘买单托底，博弈日内企稳与次日修复。",
+        "id": "preset_sector_dip",
+        "name": "行业+概念双共振低吸",
+        "description": (
+            "默认推荐。行业与细分概念双双跑赢大盘 + 个股相对板块折价未抢跑 + 昨低换手低振幅，"
+            "232日样本内外总盈亏与次日冲高胜率双优。"
+        ),
         "preset": True,
         "base": copy.deepcopy(_DEFAULT_BASE),
         "conditions": [
-            _cond("auction_pct", "between", -2.5, -0.6),
-            _cond("auction_amount", "between", 500_000.0, 8_000_000.0),
-            _cond("auction_yesterday_ratio_pct", "between", 0.1, 1.0),
-            _cond("unmatched_amount", "between", 20_000.0, 500_000.0),
+            _cond("ind_rel_open", "gte", 0.2),
+            _cond("concept_rel_open", "gte", 0.2),
+            _cond("rel_ind_open", "lte", -0.8),
+            _cond("auction_pct", "between", -3.5, 0.5),
+            _cond("prev_turnover", "lte", 6.0),
+            _cond("prev_amp", "lte", 6.0),
+            _cond("ret_3d", "gte", -3.0),
+            _cond("prev_amount", "gte", 100_000_000.0),
         ],
-        "sort": {"field": "unmatched_amount", "desc": True},
-        "limit": 15,
+        "sort": {"field": "rel_concept_open", "desc": False},
+        "limit": 8,
     },
     {
-        "id": "preset_relay",
-        "name": "强势抢筹观察",
+        "id": "preset_zt_pullback",
+        "name": "涨停基因分歧承接",
         "description": (
-            "盘前异动观察池。竞价显著放量高开且有买盘未匹配余量，"
-            "建议结合昨日涨停与主线板块精选。"
+            "活跃股低吸。近20日有涨停基因 + 昨非涨停消化浮筹 + 今日相对行业折价微低开，"
+            "样本外T+0超额领跑。"
         ),
         "preset": True,
-        "base": _base_with_cap(2_000_000_000.0, 30_000_000_000.0),
+        "base": copy.deepcopy(_DEFAULT_BASE),
         "conditions": [
-            _cond("auction_pct", "between", 2.0, 7.0),
-            _cond("auction_amount", "gte", 8_000_000.0),
-            _cond("auction_yesterday_ratio_pct", "between", 1.5, 12.0),
-            _cond("auction_turnover_pct", "between", 0.08, 1.0),
+            _cond("lu_20d", "gte", 1.0),
+            _cond("prev_limit_ups", "eq", 0.0),
+            _cond("rel_ind_open", "lte", -0.5),
+            _cond("auction_pct", "between", -3.5, 0.0),
+            _cond("prev_turnover", "lte", 8.0),
+            _cond("prev_amp", "lte", 7.0),
+            _cond("prev_amount", "gte", 100_000_000.0),
+        ],
+        "sort": {"field": "alpha_score", "desc": True},
+        "limit": 8,
+    },
+    {
+        "id": "preset_yang_wash",
+        "name": "强阳洗盘承接",
+        "description": (
+            "趋势吸筹洗盘。昨日饱满中阳(2.5%~7.5%，无长上影) + 行业不弱 + 今早微低开洗浮筹。"
+        ),
+        "preset": True,
+        "base": copy.deepcopy(_DEFAULT_BASE),
+        "conditions": [
+            _cond("prev_pct", "between", 2.5, 7.5),
+            _cond("prev_close_pos", "gte", 0.65),
+            _cond("prev_turnover", "lte", 8.0),
+            _cond("ind_rel_open", "gte", 0.0),
+            _cond("auction_pct", "between", -3.0, 0.0),
+            _cond("prev_amount", "gte", 100_000_000.0),
+        ],
+        "sort": {"field": "alpha_score", "desc": True},
+        "limit": 8,
+    },
+    {
+        "id": "preset_relay_turn",
+        "name": "首板弱转强 / 断板反包",
+        "description": (
+            "短线接力专项池。捕捉昨日首板弱转强、连板加速及前日涨停断板反包，"
+            "自动剔除竞价强转弱砸盘。"
+        ),
+        "preset": True,
+        "base": _base_with_cap(2_000_000_000.0, 40_000_000_000.0),
+        "conditions": [
+            _cond("signal_tags", "contains_any", "首板弱转强,断板反包,连板加速"),
+            _cond("signal_tags", "not_contains", "竞价强转弱"),
+            _cond("ret_20d", "lt", 35.0),
+            _cond("prev_amount", "gte", 80_000_000.0),
+        ],
+        "sort": {"field": "alpha_score", "desc": True},
+        "limit": 10,
+    },
+    {
+        "id": "preset_mainline_surge",
+        "name": "主线概念强势抢筹",
+        "description": (
+            "盘前右侧观察池。细分概念高开共振 + 竞价放量且有买盘未匹配，"
+            "建议结合分时与题材龙头二次精选。"
+        ),
+        "preset": True,
+        "base": _base_with_cap(2_000_000_000.0, 35_000_000_000.0),
+        "conditions": [
+            _cond("concept_rel_open", "gte", 0.3),
+            _cond("concept_strong_n", "gte", 2.0),
+            _cond("auction_pct", "between", 1.0, 5.5),
+            _cond("auction_amount", "gte", 5_000_000.0),
+            _cond("auction_yesterday_ratio_pct", "between", 0.8, 12.0),
             _cond("auction_unmatched", "gt", 0.0),
+            _cond("ret_20d", "lt", 30.0),
         ],
-        "sort": {"field": "unmatched_amount", "desc": True},
-        "limit": 15,
-    },
-    {
-        "id": "preset_dip",
-        "name": "竞价承接低吸",
-        "description": (
-            "均衡观察。平开或微低开、中盘流动性好、买盘承接温和且筹码不拥挤，"
-            "避开高开兑现盘。"
-        ),
-        "preset": True,
-        "base": _base_with_cap(5_000_000_000.0, 50_000_000_000.0),
-        "conditions": [
-            _cond("auction_pct", "between", -1.5, 0.5),
-            _cond("auction_amount", "between", 800_000.0, 10_000_000.0),
-            _cond("auction_yesterday_ratio_pct", "between", 0.15, 1.2),
-            _cond("auction_turnover_pct", "between", 0.005, 0.08),
-            _cond("unmatched_amount", "between", 50_000.0, 500_000.0),
-        ],
-        "sort": {"field": "unmatched_amount", "desc": True},
-        "limit": 15,
+        "sort": {"field": "alpha_score", "desc": True},
+        "limit": 10,
     },
 )
 PRESET_IDS = frozenset(p["id"] for p in PRESETS)
@@ -255,6 +306,8 @@ def _numeric_pred(field: str, op: str, v: float, v2: float | None) -> Predicate:
 
 
 def _string_pred(field: str, op: str, v: str) -> Predicate:
+    tokens = [t.strip() for t in re.split(r"[,，|]", v) if t.strip()]
+
     def pred(row: dict[str, Any]) -> bool:
         x = row.get(field)
         if not isinstance(x, str):
@@ -265,6 +318,8 @@ def _string_pred(field: str, op: str, v: str) -> Predicate:
             return x != v
         if op == "contains":
             return v in x
+        if op == "contains_any":
+            return any(t in x for t in tokens)
         if op == "not_contains":
             return v not in x
         if op == "startswith":

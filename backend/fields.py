@@ -1,10 +1,12 @@
-"""竞价快照字段元数据 (fuyao ``/api/a-share/auction/snapshot`` 返回字段 + 派生字段)。
+"""竞价快照字段元数据 (fuyao 竞价快照 + 9:20 演变 + 本地历史/行业增强字段)。
 
 数值口径与接口原样一致, 不做单位换算 (2026-12-03 实测样本核对):
 - ``*_pct`` 为百分数 (0.35 = 0.35%), 与策略表阈值同口径;
   竞价涨幅 = 竞价价/昨收-1; 竞价换手 = 竞价量(股)/流通股本; 竞价昨比 = 竞价量/昨日全天成交量;
 - 竞价量 / 未匹配量单位为手 (竞价量 × 100 × 竞价价 = 竞价额);
-- 金额 / 市值单位为元; 流通市值按最新价计算, 盘中会变。
+- 金额 / 市值单位为元; 流通市值按最新价计算, 盘中会变;
+- 增强字段由 TSP 本地 ``kline_daily_enriched``、``ext_data/ext_hy_ths`` 与 ``ext_data/ext_gn_ths``
+  零网络计算, 缺失对应本地数据时平滑置 None, 不阻断扫描与筛选。
 """
 from __future__ import annotations
 
@@ -23,19 +25,58 @@ SNAPSHOT_FIELDS: tuple[tuple[str, str, str, str], ...] = (
     ("auction_unmatched", "float", "未匹配量", "手"),
     ("auction_turnover_pct", "float", "竞价换手", "%"),
     ("auction_yesterday_ratio_pct", "float", "竞价昨比", "%"),
-    ("auction_volume_ratio", "float", "竞价量比", ""),
+    ("auction_volume_ratio", "float", "原始量比", ""),
     ("pre_close_price", "float", "昨收", "元"),
     ("open_price", "float", "开盘价", "元"),
     ("last_price", "float", "最新价", "元"),
     ("float_market_cap", "float", "流通市值", "元"),
 )
 
-# 派生字段: 未匹配金额 = 未匹配量(手) × 100 × 竞价价 (元, 策略 2 的排序口径)
+# 派生字段: 未匹配金额 = 未匹配量(手) × 100 × 竞价价 (元)
 DERIVED_FIELDS: tuple[tuple[str, str, str, str], ...] = (
     ("unmatched_amount", "float", "未匹配金额", "元"),
 )
 
-ALL_FIELDS = SNAPSHOT_FIELDS + DERIVED_FIELDS
+# 9:20:10 不可撤单基线与 9:20→9:25 演变字段 (写入快照 parquet, 缺失时为 None)
+BASELINE_FIELDS: tuple[tuple[str, str, str, str], ...] = (
+    ("auction_pct_920", "float", "9:20竞价涨幅", "%"),
+    ("auction_amount_920", "float", "9:20竞价额", "元"),
+    ("auction_delta_pct", "float", "9:20→9:25演变", "%"),
+    ("auction_amt_mult", "float", "尾盘放量倍数", "倍"),
+)
+
+# 本地历史日K + 同花顺行业/概念 9:25 截面增强字段 (实时计算, 支持策略筛选与排序)
+ENRICHED_FIELDS: tuple[tuple[str, str, str, str], ...] = (
+    ("industry", "string", "所属行业", ""),
+    ("ind_open_avg", "float", "行业竞价均值", "%"),
+    ("ind_rel_open", "float", "行业相对大盘", "%"),
+    ("rel_ind_open", "float", "相对行业折溢价", "%"),
+    ("ind_strong_n", "float", "行业强势家数", "只"),
+    ("top_concept", "string", "领涨概念", ""),
+    ("concept_open_avg", "float", "概念竞价均值", "%"),
+    ("concept_rel_open", "float", "概念相对大盘", "%"),
+    ("rel_concept_open", "float", "相对概念折溢价", "%"),
+    ("concept_mean_rel_open", "float", "概念综合强弱", "%"),
+    ("concept_strong_n", "float", "概念强势家数", "只"),
+    ("prev_pct", "float", "昨日涨幅", "%"),
+    ("ret_3d", "float", "近3日涨幅", "%"),
+    ("ret_5d", "float", "近5日涨幅", "%"),
+    ("ret_20d", "float", "近20日涨幅", "%"),
+    ("ma20_bias", "float", "MA20偏离", "%"),
+    ("prev_turnover", "float", "昨日换手", "%"),
+    ("prev_amp", "float", "昨日振幅", "%"),
+    ("prev_close_pos", "float", "昨收盘位置", ""),
+    ("prev_amount", "float", "昨日成交额", "元"),
+    ("prev_limit_ups", "float", "昨连板数", "板"),
+    ("prev2_limit_ups", "float", "前日连板数", "板"),
+    ("lu_20d", "float", "近20日涨停次", "次"),
+    ("calc_vol_ratio", "float", "量比(5日)", ""),
+    ("alpha_score", "float", "综合评分", "分"),
+    ("signal_tags", "string", "信号标签", ""),
+)
+
+SNAPSHOT_STORAGE_FIELDS = SNAPSHOT_FIELDS + DERIVED_FIELDS + BASELINE_FIELDS
+ALL_FIELDS = SNAPSHOT_STORAGE_FIELDS + ENRICHED_FIELDS
 FIELD_TYPES: dict[str, str] = {name: dtype for name, dtype, _, _ in ALL_FIELDS}
 FLOAT_FIELDS = tuple(name for name, dtype, _, _ in ALL_FIELDS if dtype == "float")
 STRING_FIELDS = tuple(name for name, dtype, _, _ in ALL_FIELDS if dtype == "string")
@@ -45,8 +86,10 @@ STRING_FIELDS = tuple(name for name, dtype, _, _ in ALL_FIELDS if dtype == "stri
 # 价格类字段 (元/股) 不缩放。
 INPUT_SCALES: dict[str, tuple[str, float]] = {
     "auction_amount": ("万元", 10_000.0),
+    "auction_amount_920": ("万元", 10_000.0),
     "float_market_cap": ("万元", 10_000.0),
     "unmatched_amount": ("万元", 10_000.0),
+    "prev_amount": ("万元", 10_000.0),
 }
 
 
@@ -87,4 +130,6 @@ def normalize_row(item: Any) -> dict[str, Any] | None:
     row["unmatched_amount"] = (
         unmatched * 100.0 * price if unmatched is not None and price is not None else None
     )
+    for name, _, _, _ in BASELINE_FIELDS:
+        row[name] = to_float(item.get(name))
     return row

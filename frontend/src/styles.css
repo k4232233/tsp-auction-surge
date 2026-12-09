@@ -850,3 +850,139 @@
 .tsp-as input[type="checkbox"] {
   accent-color: #ff66b2;
 }
+
+/* ===== 6. 9:25 市场环境、信号胶囊、列定制浮层与回测面板 ===== */
+.tsp-as .k-regime-strip {
+  background: linear-gradient(135deg, rgba(24, 17, 40, 0.84), rgba(15, 10, 26, 0.88));
+  border: 1px solid var(--k-hairline);
+  border-left: 3px solid var(--k-pink);
+  border-radius: 13px;
+}
+
+.tsp-as .k-ind-chip {
+  background: rgba(255, 102, 178, 0.09);
+  border: 1px solid rgba(255, 102, 178, 0.24);
+  border-radius: 999px;
+  color: #f4e6ff;
+  transition: all 0.15s ease;
+}
+.tsp-as .k-ind-chip:hover {
+  border-color: rgba(255, 102, 178, 0.55);
+  background: rgba(255, 102, 178, 0.16);
+}
+.tsp-as .k-ind-chip.is-active {
+  border-color: var(--k-pink);
+  background: rgba(255, 102, 178, 0.24);
+  color: #ffffff;
+}
+
+.tsp-as .k-gn-chip {
+  background: rgba(168, 85, 247, 0.11);
+  border: 1px solid rgba(168, 85, 247, 0.3);
+  border-radius: 999px;
+  color: #f4e6ff;
+  transition: all 0.15s ease;
+}
+.tsp-as .k-gn-chip:hover {
+  border-color: rgba(196, 181, 253, 0.62);
+  background: rgba(168, 85, 247, 0.2);
+}
+.tsp-as .k-gn-chip.is-active {
+  border-color: #c084fc;
+  background: rgba(168, 85, 247, 0.3);
+  color: #ffffff;
+}
+
+.tsp-as .k-ind-pill {
+  display: inline-block;
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  background: rgba(224, 206, 255, 0.055);
+  border: 1px solid var(--k-hairline);
+  color: #d6c8f2;
+  font-size: 11px;
+  vertical-align: middle;
+}
+
+.tsp-as .k-gn-pill {
+  display: inline-block;
+  max-width: 116px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  background: rgba(168, 85, 247, 0.12);
+  border: 1px solid rgba(168, 85, 247, 0.3);
+  color: #e9d5ff;
+  font-size: 11px;
+  vertical-align: middle;
+}
+
+.tsp-as .k-sig-filter {
+  border-radius: 999px;
+  border: 1px solid var(--k-hairline);
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--k-text-2);
+  transition: all 0.15s ease;
+}
+.tsp-as .k-sig-filter:hover {
+  border-color: rgba(255, 102, 178, 0.45);
+  color: var(--k-text-1);
+}
+.tsp-as .k-sig-filter.is-active {
+  background: linear-gradient(135deg, rgba(255, 92, 168, 0.28), rgba(168, 85, 247, 0.28));
+  border-color: var(--k-pink);
+  color: #ffffff;
+  font-weight: 600;
+}
+.tsp-as .k-sig-filter.is-risk {
+  border-color: rgba(255, 77, 125, 0.28);
+  color: #fda4af;
+}
+.tsp-as .k-sig-filter.is-risk.is-active {
+  background: rgba(255, 77, 125, 0.24);
+  border-color: var(--k-bull);
+  color: #ffffff;
+}
+
+.tsp-as .k-sig-cap {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.tsp-as .k-sig-pink { color: #ff8fc6; background: rgba(255, 102, 178, 0.14); border-color: rgba(255, 102, 178, 0.4); }
+.tsp-as .k-sig-violet { color: #d8b4fe; background: rgba(168, 85, 247, 0.16); border-color: rgba(168, 85, 247, 0.4); }
+.tsp-as .k-sig-cyan { color: #7dd3fc; background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.4); }
+.tsp-as .k-sig-mint { color: #6ee7b7; background: rgba(46, 230, 168, 0.12); border-color: rgba(46, 230, 168, 0.36); }
+.tsp-as .k-sig-warn { color: #fde68a; background: rgba(251, 191, 36, 0.14); border-color: rgba(251, 191, 36, 0.42); }
+.tsp-as .k-sig-danger { color: #fda4af; background: rgba(255, 77, 125, 0.18); border-color: rgba(255, 77, 125, 0.52); }
+
+.tsp-as .k-lu-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #ff85b3;
+  background: rgba(255, 77, 125, 0.16);
+  border: 1px solid rgba(255, 77, 125, 0.38);
+}
+
+.tsp-as .k-col-popover {
+  background: rgba(21, 15, 35, 0.98);
+  border: 1px solid rgba(224, 206, 255, 0.15);
+  border-radius: 13px;
+  box-shadow: 0 18px 42px rgba(4, 2, 12, 0.8), 0 0 24px rgba(255, 102, 178, 0.1);
+}

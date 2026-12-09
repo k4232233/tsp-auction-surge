@@ -37,6 +37,12 @@ class PreviewRequest(BaseModel):
     date: str | None = None
 
 
+class BacktestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    strategy: dict[str, Any]
+    days: int = 232
+
+
 def _parse_date(value: str | None) -> date | None:
     if not value:
         return None
@@ -129,6 +135,14 @@ def build_router(prefix: str, extension_id: str,
     def preview(body: PreviewRequest) -> dict[str, Any]:
         try:
             return svc().preview(body.strategy, _parse_date(body.date))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @router.post("/strategies/backtest")
+    def backtest(body: BacktestRequest) -> dict[str, Any]:
+        try:
+            days = max(30, min(500, int(body.days)))
+            return svc().backtest(body.strategy, max_days=days)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 

@@ -11,6 +11,7 @@ from typing import Any
 
 from app.market_time import CN_TZ, cn_now
 
+from .enrich import LocalEnricher
 from .fields import normalize_row, to_float
 from .fuyao_auction import (
     BATCH_SIZE,
@@ -52,18 +53,21 @@ class AuctionScanner:
         store: AuctionSurgeStore,
         fetcher: AuctionFetcher | None = None,
         *,
+        enricher: LocalEnricher | None = None,
         clock: Callable[[], datetime] = cn_now,
         sleep: Callable[[float], None] = time.sleep,
         available: Callable[[], tuple[bool, str]] = fuyao_available,
     ) -> None:
         self.store = store
         self.fetcher = fetcher or AuctionFetcher()
+        self.enricher = enricher or LocalEnricher(store.data_dir)
         self._clock = clock
         self._sleep = sleep
         self._available = available
         self._run_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._universe: tuple[date, list[str]] | None = None
+        self._baseline_920: tuple[date, dict[str, tuple[float | None, float | None]]] | None = None
         self._state: dict[str, Any] = {"state": "idle"}
 
     # ------------------------------------------------------------ state
@@ -94,7 +98,34 @@ class AuctionScanner:
         if not codes:
             raise AuctionSourceError("无法获取全市场代码表 (fuyao 行情快照不可用且无历史快照)")
         self._universe = (today, codes)
+        try:
+            self.enricher.preload(today)
+        except Exception as exc:  # noqa: BLE001 — 本地增强预热失败不影响扫描
+            logger.warning("auction_surge: 预热本地历史/行业特征失败: %s", exc)
         return codes
+
+    def capture_baseline_920(self) -> int:
+        """09:20:10 采集不可撤单阶段初始快照 (stage=live), 仅用于计算 9:20→9:25 竞价演变。"""
+        today = self._clock().date()
+        if self._baseline_920 is not None and self._baseline_920[0] == today:
+            return len(self._baseline_920[1])
+        ok, _ = self._available()
+        if not ok:
+            return 0
+        codes = self.preload_universe()
+        base_map: dict[str, tuple[float | None, float | None]] = {}
+
+        def on_batch(items: list[dict[str, Any]]) -> None:
+            for item in items:
+                row = normalize_row(item)
+                if row is not None:
+                    base_map[row["thscode"]] = (row.get("auction_pct"), row.get("auction_amount"))
+
+        self.fetcher.fetch_all(codes, stage="live", on_batch=on_batch)
+        if base_map:
+            self._baseline_920 = (today, base_map)
+            logger.info("auction_surge: %s 已采集 9:20 竞价基线 %d 条", today, len(base_map))
+        return len(base_map)
 
     # ------------------------------------------------------------ run
     def run(self, *, trigger: str = "manual", force: bool = False,
@@ -186,7 +217,6 @@ class AuctionScanner:
         strategy = self.store.current_strategy()
         compiled = compile_strategy(strategy)
         rows: list[dict[str, Any]] = []
-        hits: list[dict[str, Any]] = []
         seen: set[str] = set()
 
         def on_batch(items: list[dict[str, Any]]) -> None:
@@ -196,8 +226,6 @@ class AuctionScanner:
                     continue
                 seen.add(row["thscode"])
                 rows.append(row)
-                if compiled.match(row):
-                    hits.append(row)
 
         self._set(state="running", message="拉取全市场竞价快照")
         t_fetch = time.perf_counter()
@@ -212,7 +240,15 @@ class AuctionScanner:
                 "竞价快照为空: " + ("; ".join(result.errors[:3]) or "接口未返回数据")
             )
 
-        picks = compiled.rank(hits)
+        baseline = (
+            self._baseline_920[1]
+            if self._baseline_920 is not None and self._baseline_920[0] == trade_date
+            else None
+        )
+        enriched_rows, market_summary = self.enricher.enrich_rows(
+            rows, trade_date, baseline_920=baseline,
+        )
+        picks = compiled.run(enriched_rows)
         picked_at = self._clock().replace(microsecond=0).isoformat()
         failed = result.failed_batches
         record = {
@@ -222,27 +258,27 @@ class AuctionScanner:
             "strategy": compiled.strategy,
             "items": picks,
             "universe": len(codes),
-            "rows": len(rows),
+            "rows": len(enriched_rows),
             "partial": failed > 0,
         }
         self.store.write_picks(trade_date, record)
-        self.store.cache_snapshot(trade_date, rows)
+        self.store.cache_snapshot(trade_date, enriched_rows)
         pick_ms = _ms(t0)
         timings = {"wait_ms": wait_ms, "fetch_ms": fetch_ms, "pick_ms": pick_ms,
                    "ready_to_pick_ms": _ms(t_ready)}
         counts = {
-            "universe": len(codes), "rows": len(rows), "hits": len(picks),
+            "universe": len(codes), "rows": len(enriched_rows), "hits": len(picks),
             "failed_batches": failed, "total_batches": result.total_batches + 1,
             "dropped_codes": len(result.dropped_codes),
         }
         self._set(
             state="partial" if failed else "done",
-            message=f"出票 {len(picks)} 只 (快照 {len(rows)} 条)"
+            message=f"出票 {len(picks)} 只 (快照 {len(enriched_rows)} 条)"
             + (f", {failed} 批失败" if failed else ""),
             timings=timings, counts=counts, errors=result.errors[:5], picked_at=picked_at,
         )
 
-        # 出票后再落盘全量快照, 不占出票时间
+        # 出票后再落盘全量快照 (含 9:20 基线字段), 不占出票时间
         t_persist = time.perf_counter()
         meta = {
             "date": trade_date.isoformat(), "timestamp_ms": ts_ms,
@@ -250,10 +286,11 @@ class AuctionScanner:
             "data_status": str(probe.get("data_status") or ""),
             "collected_at": picked_at, "trigger": trigger,
             "timings": timings, "counts": counts, "errors": result.errors[:5],
+            "has_920_baseline": bool(market_summary.get("has_920")),
         }
         if force or not self.store.has_snapshot(trade_date):
             try:
-                self.store.write_snapshot(trade_date, rows, meta)
+                self.store.write_snapshot(trade_date, enriched_rows, meta)
             except Exception as exc:  # 出票已完成, 落盘失败单独提示
                 logger.exception("auction_surge: 快照落盘失败")
                 self._set(state="partial", message=f"已出票, 但快照落盘失败: {exc}")

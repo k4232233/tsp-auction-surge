@@ -4,7 +4,14 @@ import { extensionRequest } from './host/bridge'
 export const EXTENSION_ID = 'custom.auction_surge'
 
 export type NumericOp = 'gt' | 'gte' | 'lt' | 'lte' | 'eq' | 'ne' | 'between'
-export type StringOp = 'eq' | 'ne' | 'contains' | 'not_contains' | 'startswith' | 'not_startswith'
+export type StringOp =
+  | 'eq'
+  | 'ne'
+  | 'contains'
+  | 'contains_any'
+  | 'not_contains'
+  | 'startswith'
+  | 'not_startswith'
 
 export interface FieldMeta {
   name: string
@@ -57,6 +64,12 @@ export interface Meta {
   scheduler_running: boolean
 }
 
+export interface SignalBadge {
+  label: string
+  kind: 'opp' | 'risk'
+  tone: 'pink' | 'violet' | 'cyan' | 'mint' | 'warn' | 'danger'
+}
+
 export interface PickItem {
   thscode: string
   ticker: string
@@ -65,6 +78,7 @@ export interface PickItem {
   t0: number | null
   t1: number | null
   total: number | null
+  signals?: SignalBadge[]
   [field: string]: unknown
 }
 
@@ -82,6 +96,37 @@ export interface DateEntry {
   has_picks: boolean
 }
 
+export interface TopIndustry {
+  name: string
+  full: string
+  avg: number
+  rel: number
+  strong_n: number
+  count: number
+}
+
+export interface TopConcept {
+  name: string
+  avg: number
+  rel: number
+  strong_n: number
+  count: number
+}
+
+export interface MarketSummary {
+  med_pct: number | null
+  avg_pct: number | null
+  red_ratio: number | null
+  total_stocks: number
+  top_industries: TopIndustry[]
+  top_concepts?: TopConcept[]
+  signals: Record<string, number>
+  has_kline: boolean
+  has_industry: boolean
+  has_concept?: boolean
+  has_920: boolean
+}
+
 export interface PicksResult {
   date: string | null
   dates: DateEntry[]
@@ -95,10 +140,12 @@ export interface PicksResult {
   items: PickItem[]
   perf: { t0_status?: PerfStatus; t1_status?: PerfStatus; t1_date?: string | null }
   stats: { t0?: Stat; t1?: Stat; total?: Stat }
+  market_summary?: MarketSummary | null
   snapshot_meta: {
     collected_at?: string
     counts?: Record<string, number>
     timings?: Record<string, number>
+    has_920_baseline?: boolean
   } | null
 }
 
@@ -120,6 +167,32 @@ export interface PreviewResult {
   date: string | null
   count: number
   items: PickItem[]
+}
+
+export interface BacktestStats {
+  days: number
+  picks: number
+  per_day: number
+  t0: number | null
+  t0_win: number | null
+  t0_ex: number | null
+  day_ex_win: number | null
+  t1: number | null
+  t1_win: number | null
+  tot: number | null
+  tot_win: number | null
+  tot_ex: number | null
+  max_t1_1pct: number | null
+}
+
+export interface BacktestResult {
+  date_range: [string, string]
+  total_days: number
+  skipped_fields: string[]
+  d120: BacktestStats
+  d232: BacktestStats
+  is: BacktestStats
+  oos: BacktestStats
 }
 
 export const surgeKeys = {
@@ -168,6 +241,8 @@ export const surgeApi = {
     request<Strategy>(`/strategies/${encodeURIComponent(id)}/reset`, { method: 'POST' }),
   preview: (strategy: Strategy, date?: string) =>
     request<PreviewResult>('/strategies/preview', { method: 'POST', body: { strategy, date: date || null } }),
+  backtest: (strategy: Strategy, days = 232) =>
+    request<BacktestResult>('/strategies/backtest', { method: 'POST', body: { strategy, days }, timeoutMs: 60_000 }),
   picks: (date: string, strategyId: string) =>
     request<PicksResult>(`/picks${query({ date, strategy_id: strategyId })}`),
   scanStatus: () => request<ScanStatus>('/scan/status'),

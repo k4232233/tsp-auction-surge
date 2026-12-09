@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   scan: vi.fn(),
   exportCsv: vi.fn(),
   sharePackage: vi.fn(),
+  backtest: vi.fn(),
   openStockPreview: vi.fn(),
 }))
 
@@ -30,6 +31,7 @@ vi.mock('./client', async importOriginal => {
       scan: mocks.scan,
       exportCsv: mocks.exportCsv,
       sharePackage: mocks.sharePackage,
+      backtest: mocks.backtest,
     },
   }
 })
@@ -228,4 +230,69 @@ it('filters visible picks by keyword and supports quick sort chips', async () =>
   const rowsAfterFilter = Array.from(container.querySelectorAll('tbody tr'))
   expect(rowsAfterFilter).toHaveLength(1)
   expect(rowsAfterFilter[0].textContent).toContain('宁德示例')
+})
+
+it('renders market regime, multi-signal filter pills, column customizer, and backtest modal', async () => {
+  mocks.backtest.mockResolvedValue({
+    date_range: ['2025-12-22', '2026-12-07'],
+    total_days: 232,
+    skipped_fields: [],
+    d120: { days: 120, picks: 800, per_day: 6.7, t0: 0.31, t0_win: 52.1, t0_ex: 0.36, day_ex_win: 61.7, t1: -0.21, t1_win: 46.6, tot: 0.09, tot_win: 49.6, tot_ex: 0.19, max_t1_1pct: 63.3 },
+    d232: { days: 231, picks: 1595, per_day: 6.9, t0: 0.39, t0_win: 52.7, t0_ex: 0.38, day_ex_win: 59.3, t1: -0.07, t1_win: 47.5, tot: 0.32, tot_win: 50.3, tot_ex: 0.3, max_t1_1pct: 63.4 },
+    is: { days: 116, picks: 835, per_day: 7.2, t0: 0.46, t0_win: 53.3, t0_ex: 0.4, day_ex_win: 56.9, t1: 0.06, t1_win: 48.3, tot: 0.52, tot_win: 51.0, tot_ex: 0.41, max_t1_1pct: 63.5 },
+    oos: { days: 115, picks: 760, per_day: 6.6, t0: 0.31, t0_win: 52.1, t0_ex: 0.36, day_ex_win: 61.7, t1: -0.21, t1_win: 46.6, tot: 0.09, tot_win: 49.6, tot_ex: 0.19, max_t1_1pct: 63.3 },
+  })
+  mocks.picks.mockResolvedValue(picksResult({
+    market_summary: {
+      med_pct: -0.15, avg_pct: 0.1, red_ratio: 58.2, total_stocks: 4400,
+      top_industries: [{ name: '半导体', full: '半导体-芯片', avg: 1.45, rel: 1.35, strong_n: 8, count: 40 }],
+      top_concepts: [{ name: '光刻机', avg: 1.82, rel: 1.72, strong_n: 6, count: 28 }],
+      signals: { 首板弱转强: 3, 断板反包: 2 },
+      has_kline: true, has_industry: true, has_concept: true, has_920: true,
+    },
+    items: [
+      {
+        thscode: '600001.SH', ticker: '600001', name: '强势甲', rank: 1,
+        industry: '半导体-芯片', top_concept: '光刻机', alpha_score: 82, auction_price: 10.3, auction_pct: 2.5,
+        rel_concept_open: -1.3, rel_ind_open: -1.1, auction_delta_pct: 1.4, auction_amount: 2e7, calc_vol_ratio: 3.2,
+        prev_pct: 10.0, prev_limit_ups: 1, prev_turnover: 4.5,
+        signals: [
+          { label: '首板弱转强', kind: 'opp', tone: 'pink' },
+          { label: '竞价弱转强', kind: 'opp', tone: 'cyan' },
+        ],
+        t0: 0.052, t1: null, total: 0.052,
+      },
+      {
+        thscode: '600002.SH', ticker: '600002', name: '普通乙', rank: 2,
+        industry: '银行', top_concept: '', alpha_score: 55, auction_price: 8.0, auction_pct: -0.5,
+        rel_ind_open: 0.1, auction_amount: 5e6, calc_vol_ratio: 1.1,
+        signals: [],
+        t0: -0.01, t1: null, total: -0.01,
+      },
+    ],
+  }))
+  await render()
+  expect(container.textContent).toContain('偏暖')
+  expect(container.textContent).toContain('光刻机')
+  expect(container.textContent).toContain('半导体')
+  expect(container.textContent).toContain('首板弱转强')
+  expect(container.textContent).toContain('竞价弱转强')
+
+  // 点击信号筛选只保留命中「首板弱转强」的标的
+  const sigBtn = Array.from(container.querySelectorAll('button')).find(b => b.textContent?.includes('首板弱转强')) as HTMLButtonElement
+  await act(async () => { sigBtn.click() })
+  expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
+  expect(container.querySelector('tbody tr')?.textContent).toContain('强势甲')
+
+  // 打开列设置并勾选「昨比」
+  const colBtn = container.querySelector('button[aria-label="列设置"]') as HTMLButtonElement
+  await act(async () => { colBtn.click() })
+  expect(container.textContent).toContain('自定义展示列')
+
+  // 点击回测按钮自动触发历史回测并展示结果
+  const btBtn = container.querySelector('button[aria-label="历史回测"]') as HTMLButtonElement
+  await act(async () => { btBtn.click() })
+  for (let i = 0; i < 6; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  expect(mocks.backtest).toHaveBeenCalled()
+  expect(container.textContent).toContain('63.4%')
 })
