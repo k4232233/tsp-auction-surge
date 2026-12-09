@@ -25,7 +25,7 @@ SNAPSHOT_FIELDS: tuple[tuple[str, str, str, str], ...] = (
     ("auction_unmatched", "float", "未匹配量", "手"),
     ("auction_turnover_pct", "float", "竞价换手", "%"),
     ("auction_yesterday_ratio_pct", "float", "竞价昨比", "%"),
-    ("auction_volume_ratio", "float", "原始量比", ""),
+    ("auction_volume_ratio", "float", "接口量比", ""),
     ("pre_close_price", "float", "昨收", "元"),
     ("open_price", "float", "开盘价", "元"),
     ("last_price", "float", "最新价", "元"),
@@ -70,7 +70,7 @@ ENRICHED_FIELDS: tuple[tuple[str, str, str, str], ...] = (
     ("prev_limit_ups", "float", "昨连板数", "板"),
     ("prev2_limit_ups", "float", "前日连板数", "板"),
     ("lu_20d", "float", "近20日涨停次", "次"),
-    ("calc_vol_ratio", "float", "量比(5日)", ""),
+    ("calc_vol_ratio", "float", "竞价量比", "倍"),
     ("alpha_score", "float", "综合评分", "分"),
     ("signal_tags", "string", "信号标签", ""),
 )

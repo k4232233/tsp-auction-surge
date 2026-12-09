@@ -143,11 +143,11 @@ const ALL_MIDDLE_COLS: ColDef[] = [
   { key: 'ind_rel_open', label: '行业强弱', sortKey: 'ind_rel_open', defaultVisible: false, title: '所属行业截尾均值 − 全市场截尾均值' },
   { key: 'auction_delta_pct', label: '9:20→9:25', sortKey: 'auction_delta_pct', defaultVisible: true, title: '不可撤单阶段竞价演变（9:25 涨幅 − 9:20 涨幅）' },
   { key: 'auction_amount', label: '竞价额', sortKey: 'auction_amount', defaultVisible: true },
-  { key: 'calc_vol_ratio', label: '量比(5日)', sortKey: 'calc_vol_ratio', defaultVisible: true, title: '基于 TSP 本地近 5 日均量自算的竞价量比' },
+  { key: 'calc_vol_ratio', label: '竞价量比', sortKey: 'calc_vol_ratio', defaultVisible: true, title: '与 TSP「全市场竞价扫描」同口径：竞价量(手) × 240 / 前 5 个有效交易日日均成交量(手)' },
   { key: 'prev_pct', label: '昨涨 / 板', sortKey: 'prev_pct', defaultVisible: true },
   { key: 'prev_turnover', label: '昨换手', sortKey: 'prev_turnover', defaultVisible: true },
   { key: 'auction_yesterday_ratio_pct', label: '昨比', sortKey: 'auction_yesterday_ratio_pct', defaultVisible: false },
-  { key: 'auction_volume_ratio', label: '原始量比', sortKey: 'auction_volume_ratio', defaultVisible: false },
+  { key: 'auction_volume_ratio', label: '接口量比', sortKey: 'auction_volume_ratio', defaultVisible: false },
   { key: 'auction_turnover_pct', label: '竞价换手', sortKey: 'auction_turnover_pct', defaultVisible: false },
   { key: 'auction_unmatched', label: '未匹配量', sortKey: 'auction_unmatched', defaultVisible: false },
   { key: 'unmatched_amount', label: '未匹配额', sortKey: 'unmatched_amount', defaultVisible: false },
@@ -712,7 +712,11 @@ export function AuctionSurgePage() {
         return <td key={col.key} className="px-2.5 py-2 text-right">{fmtBigNum(num(r.auction_amount))}</td>
       case 'calc_vol_ratio': {
         const v = num(r.calc_vol_ratio)
-        return <td key={col.key} className="px-2.5 py-2 text-right">{v == null ? '-' : v.toFixed(1)}</td>
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right font-medium ${v != null && v >= 10 ? 'text-[#ff8fc6]' : ''}`}>
+            {v == null ? '-' : `${v.toFixed(1)}x`}
+          </td>
+        )
       }
       case 'prev_pct': {
         const v = num(r.prev_pct)

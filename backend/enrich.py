@@ -424,6 +424,12 @@ class LocalEnricher:
             )
             if df.is_empty():
                 return {}
+            # 与 TSP get_vol_ma5_baseline 同口径: 仅对 volume > 0 的近 5 日求均量
+            vol_ma5_df = (
+                df.filter(pl.col("volume").is_not_null() & (pl.col("volume") > 0))
+                .group_by("symbol")
+                .agg(pl.col("volume").tail(5).mean().alias("vol_ma5"))
+            )
             # 对每个标的聚合至 target_date 之前最近一日 (零前视)
             feat = (
                 df.with_columns([
@@ -433,7 +439,6 @@ class LocalEnricher:
                     pl.col("close").shift(20).over("symbol").alias("c_prev20"),
                     pl.col("consecutive_limit_ups").shift(1).over("symbol").alias("prev2_lu"),
                     pl.col("close").rolling_mean(20, min_samples=5).over("symbol").alias("ma20"),
-                    pl.col("volume").rolling_mean(5, min_samples=1).over("symbol").alias("vol_ma5"),
                     (pl.col("consecutive_limit_ups") >= 1)
                     .cast(pl.Int32)
                     .rolling_sum(20, min_samples=1)
@@ -442,6 +447,7 @@ class LocalEnricher:
                 ])
                 .group_by("symbol")
                 .tail(1)
+                .join(vol_ma5_df, on="symbol", how="left")
             )
             out: dict[str, dict[str, Any]] = {}
             for r in feat.to_dicts():
@@ -560,9 +566,9 @@ class LocalEnricher:
                         r[k] = v
                 vol_ma5 = kf.get("_vol_ma5")
                 av = _finite(r.get("auction_volume"))
-                # 自算 5 日均量量比: 竞价量(手) / (近5日日均成交量 / 240 分钟)
+                # 与 TSP「全市场竞价扫描」完全同口径: (竞价量(手) × 240) / 前5个有效交易日均量(手)
                 r["calc_vol_ratio"] = (
-                    _round_opt(av / (vol_ma5 / 240.0), 2)
+                    _round_opt((av * 240.0) / vol_ma5, 2)
                     if (av is not None and av > 0 and vol_ma5 and vol_ma5 > 0)
                     else None
                 )
