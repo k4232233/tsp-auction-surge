@@ -93,7 +93,7 @@ pnpm build
 
 ### 3.2 现有自动化测试覆盖矩阵
 
-**基于测试源码清点**（`tests/test_auction_surge.py` 38 项 + `frontend/src/*.test.*` 16 项）：
+**基于测试源码清点**（`tests/test_auction_surge.py` 39 项 + `frontend/src/*.test.*` 16 项）：
 
 | 测试模块 | 覆盖的核心行为 | 位置 |
 |---|---|---|

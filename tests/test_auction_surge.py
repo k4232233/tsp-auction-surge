@@ -1282,3 +1282,50 @@ def test_dragon_fields_live_and_backtest_alignment_plus_sz_fallback(tmp_path):
     assert bt["d232"]["picks"] >= 1
 
 
+def test_official_picks_refresh_signals_and_drop_retired_tags(client):
+    svc = client.svc
+    svc.scanner.run(trigger="manual")
+
+    # 1) 有快照的正式出票记录若残留旧版下线标签 (强阳洗盘/主线共振), 应被当天增强快照的新信号覆盖
+    rec = svc.store.read_picks(D0)
+    assert rec is not None and rec["items"]
+    for it in rec["items"]:
+        it["signals"] = [
+            {"label": "强阳洗盘", "kind": "opp", "tone": "mint"},
+            {"label": "主线共振", "kind": "opp", "tone": "mint"},
+        ]
+        it["signal_tags"] = "强阳洗盘,主线共振"
+    svc.store.write_picks(D0, rec)
+
+    r = client.get(f"{P}/picks", params={"date": D0.isoformat()}).json()
+    assert r["official"] is True
+    for it in r["items"]:
+        labels = [s["label"] for s in it["signals"]]
+        assert "强阳洗盘" not in labels and "主线共振" not in labels
+        assert "强阳洗盘" not in it["signal_tags"] and "主线共振" not in it["signal_tags"]
+
+    # 2) 无快照兜底时, 也应过滤已下线标签、保留现行有效标签
+    orphan_day = date(2026, 4, 10)
+    svc.store.write_picks(orphan_day, {
+        "date": orphan_day.isoformat(),
+        "picked_at": _cn(orphan_day, 9, 25).isoformat(),
+        "trigger": "manual",
+        "strategy": preset_by_id("preset_sector_dip"),
+        "items": [{
+            **_enriched_item("600001.SH"),
+            "rank": 1,
+            "signals": [
+                {"label": "强阳洗盘", "kind": "opp", "tone": "mint"},
+                {"label": "强势补涨", "kind": "opp", "tone": "teal"},
+            ],
+            "signal_tags": "强阳洗盘,强势补涨",
+        }],
+        "universe": 1, "rows": 1, "partial": False,
+    })
+    r_orphan = client.get(f"{P}/picks", params={"date": orphan_day.isoformat()}).json()
+    assert r_orphan["official"] is True
+    assert [s["label"] for s in r_orphan["items"][0]["signals"]] == ["强势补涨"]
+    assert r_orphan["items"][0]["signal_tags"] == "强势补涨"
+
+
+

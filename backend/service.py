@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from .enrich import LocalEnricher
+from .enrich import SIGNAL_ORDER, LocalEnricher
 from .fields import ALL_FIELDS
 from .performance import Performance, auction_ratio
 from .scanner import AuctionScanner, ScanBusyError
@@ -21,6 +21,24 @@ from .strategy import compile_strategy
 logger = logging.getLogger(__name__)
 
 MAX_EXPORT_DAYS = 365  # 最多导出近 1 年 (365 自然日, 对齐 fuyao 交易日历覆盖窗口)
+_ACTIVE_SIGNALS = frozenset(SIGNAL_ORDER)
+
+
+def _filter_active_signals(item: dict[str, Any]) -> dict[str, Any]:
+    """无快照兜底时过滤已下线的历史信号标签, 避免前端展示废弃徽章。"""
+    out = dict(item)
+    raw_sigs = out.get("signals")
+    if isinstance(raw_sigs, list):
+        kept = [
+            s for s in raw_sigs
+            if isinstance(s, dict) and s.get("label") in _ACTIVE_SIGNALS
+        ]
+        out["signals"] = kept
+        out["signal_tags"] = ",".join(str(s["label"]) for s in kept)
+    elif isinstance(out.get("signal_tags"), str) and out["signal_tags"]:
+        kept_tags = [t for t in out["signal_tags"].split(",") if t in _ACTIVE_SIGNALS]
+        out["signal_tags"] = ",".join(kept_tags)
+    return out
 
 
 def _stats(items: list[dict[str, Any]], key: str) -> dict[str, Any]:
@@ -110,7 +128,8 @@ class AuctionSurgeService:
         items: list[dict[str, Any]]
         if record is not None and record_sid == sid and not recompute:
             raw_items = [dict(i) for i in record.get("items") or []]
-            # 若历史正式出票记录缺少新版增强字段/信号标签, 用当天增强快照补齐展示
+            # 若历史正式出票记录缺少新版增强字段, 用当天增强快照补齐展示;
+            # 信号标签始终以当前规则重算结果为准, 避免旧版已下线标签残留并与情绪条保持一致
             if enriched_rows is not None and raw_items:
                 by_code = {r["thscode"]: r for r in enriched_rows}
                 items = []
@@ -118,18 +137,15 @@ class AuctionSurgeService:
                     enr = by_code.get(it.get("thscode"))
                     if enr is not None:
                         merged = {**enr, **it}
-                        merged.setdefault("signals", enr.get("signals", []))
-                        if not merged.get("signals"):
-                            merged["signals"] = enr.get("signals", [])
-                        if not merged.get("signal_tags"):
-                            merged["signal_tags"] = enr.get("signal_tags", "")
+                        merged["signals"] = list(enr.get("signals") or [])
+                        merged["signal_tags"] = str(enr.get("signal_tags") or "")
                         if merged.get("alpha_score") is None:
                             merged["alpha_score"] = enr.get("alpha_score")
                         items.append(merged)
                     else:
-                        items.append(it)
+                        items.append(_filter_active_signals(it))
             else:
-                items = raw_items
+                items = [_filter_active_signals(it) for it in raw_items]
             strategy = record.get("strategy")
             source = "official"
         else:
