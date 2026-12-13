@@ -132,6 +132,7 @@ it('renders picks with T+0, dash for pending T+1, and opens stock preview', asyn
   expect(text).toContain('+5.20%')
   expect(text).toContain('已收盘')
   expect(text).toContain('未到')
+  expect(text).not.toContain('分享扩展包')
   const row = container.querySelector('tbody tr') as HTMLTableRowElement
   const cells = Array.from(row.querySelectorAll('td')).map(td => td.textContent)
   expect(cells.slice(-3)).toEqual(['+5.20%', '-', '+5.20%'])

@@ -33,6 +33,9 @@ const ghostBtnCls =
 const surfaceBtnCls =
   'k-btn-surface inline-flex h-8 items-center justify-center gap-1.5 px-3 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-40'
 
+/** 保留后端 /share/package 能力，默认隐藏前端「分享扩展包」按钮入口 */
+const SHOW_SHARE_PACKAGE_BTN: boolean = false
+
 /** 小数制涨跌 (0.05 = +5%); 空值显示 '-' */
 export function fmtRet(v: number | null | undefined): string {
   if (v == null || !Number.isFinite(v)) return '-'
@@ -901,16 +904,18 @@ export function AuctionSurgePage() {
                 {csvM.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                 导出 CSV
               </button>
-              <button
-                type="button"
-                className={ghostBtnCls}
-                disabled={shareM.isPending}
-                onClick={() => shareM.mutate()}
-                title="导出为扩展包（含全部策略），对方在 设置 → 导入与备份 安装"
-              >
-                {shareM.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Share2 className="h-3.5 w-3.5" />}
-                分享扩展包
-              </button>
+              {SHOW_SHARE_PACKAGE_BTN && (
+                <button
+                  type="button"
+                  className={ghostBtnCls}
+                  disabled={shareM.isPending}
+                  onClick={() => shareM.mutate()}
+                  title="导出为扩展包（含全部策略），对方在 设置 → 导入与备份 安装"
+                >
+                  {shareM.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Share2 className="h-3.5 w-3.5" />}
+                  分享扩展包
+                </button>
+              )}
               <span className="mx-0.5 h-[18px] w-px bg-[#e0ceff]/10" aria-hidden="true" />
               <button type="button" className={surfaceBtnCls} disabled={busy} onClick={onScan}>
                 {busy
