@@ -60,9 +60,10 @@
 
 ### 2.2 页面内「分享扩展包」机制
 
-**当前实现**（`backend/share.py` L1–93、`backend/api.py` L198–211）：
+**当前实现**（`backend/share.py` L1–93、`backend/api.py` L198–211、`frontend/src/Page.tsx` L36–37、L907–918）：
 
-- 点击页面顶部「分享扩展包」调用 `GET /share/package`，将当前运行中的 `backend/*.py`、前端产物 `frontend/extension.mjs`（开发环境兼容读取 `frontend/dist/extension.mjs`）以及**用户当前的全部策略列表**写入 `backend/seed_strategies.json` 一并打包。
+- **前端入口默认隐藏**：`Page.tsx` 通过开关 `SHOW_SHARE_PACKAGE_BTN = false` 默认隐藏顶部「分享扩展包」按钮（不渲染到 DOM），避免日常使用中意外导出插件源码；后端 `GET /share/package` 接口与 `surgeApi.sharePackage` 完整保留，需重新开放入口时将该常量改为 `true` 并重新构建即可。
+- 调用 `GET /share/package` 时，将当前运行中的 `backend/*.py`、前端产物 `frontend/extension.mjs`（开发环境兼容读取 `frontend/dist/extension.mjs`）以及**用户当前的全部策略列表**写入 `backend/seed_strategies.json` 一并打包。
 - 自动生成高于当前版本且内容唯一的版本号：
   `<base_version>+share.<YYYYMMDDHHMMSS>.<sha256前8位>`
 - 接收方在 TSP 安装并重启后端后，若其本地尚无 `strategies.json`，首次启动会以包内 `seed_strategies.json` 作为种子初始化，并自动补齐缺失的内置预设（`store.py` L109–120）。
@@ -101,8 +102,8 @@ pnpm build
 | 抓取与扫描器 | 正股代码过滤、`1002` 坏代码二分隔离与重试、部分批次失败记录、等待 `ready`/`final` 状态、超时放弃、旧日期等待与跳过、扫描互斥锁、9:20 基线采集与演变计算 | `tests/test_auction_surge.py` L314–490, L857–875 |
 | 收益与调度 | T+0 相对竞价价换算、`combine` 总盈亏、盘中实时→待定→冻结流转、10s 缓存与非今日记录丢弃、日 K 收盘兜底（含冻结缺股补齐）、日历与跨工作日 fail-closed、定时调度与节假日/晚启动跳过 | `tests/test_auction_surge.py` L491–668, L876–898 |
 | 增强、信号与回测 | 13 项非互斥信号（7 机会 + 6 风控）与 9:20 演变、概念噪声清洗 + `±5%` 截尾均值 + V2 多维板块热度与归档、5 个情绪/龙头字段实盘回测对齐与深市 `ext_hy_ths`/换手兜底、`POST /strategies/backtest` 本地日 K 向量化回测 | `tests/test_auction_surge.py` L836–1275 |
-| API、迁移与分享包 | 路由命名空间检查、策略 CRUD/settings、正式出票 vs 快照重算与 CSV 导出、扫描状态/409 冲突、v1 策略自动迁移（保留自定义）、分享包生成与安装初始化 | `tests/test_auction_surge.py` L669–803, L829–856 |
-| 前端 Page Pack 与页面 | Page Pack v1 契约、`ctx.api.extensionRequest` 桥接与旧宿主报错、样式注入与卸载清理、百分比/空值格式化、表格渲染与个股详情触发、策略切换与重算标签、日历选择器、部分失败告警、空状态、搜索与快排、情绪条/多信号筛选/列定制/回测弹窗、万元换算 | `frontend/src/extension.test.tsx`、`Page.test.tsx`、`StrategyEditor.test.ts` |
+| API、迁移与分享包 | 路由命名空间检查、策略 CRUD/settings、正式出票 vs 快照重算与 CSV 导出、历史正式出票信号重算刷新与下线标签过滤、扫描状态/409 冲突、v1 策略自动迁移（保留自定义）、分享包生成与安装初始化 | `tests/test_auction_surge.py` L669–803, L829–856, L1286–1330 |
+| 前端 Page Pack 与页面 | Page Pack v1 契约、`ctx.api.extensionRequest` 桥接与旧宿主报错、样式注入与卸载清理、百分比/空值格式化、表格渲染与个股详情触发、隐藏「分享扩展包」按钮断言、策略切换与重算标签、日历选择器、部分失败告警、空状态、搜索与快排、情绪条/多信号筛选/列定制/回测弹窗、万元换算 | `frontend/src/extension.test.tsx`、`Page.test.tsx`、`StrategyEditor.test.ts` |
 
 ---
 

@@ -57,7 +57,7 @@
 | 13 | `GET /scan/status` | 无 | `{state, busy, trigger?, date?, message?, started_at?, finished_at?, picked_at?, timings?, counts?, errors?}` | 503 | 无 | `api.py` L166–169 |
 | 14 | `POST /scan` | Body `ScanRequest`: `{force?: bool=false}` | `{accepted: true}`（后台线程异步执行） | 409（扫描进行中）, 422, 503 | 后台拉取 fuyao 并写 `picks` / `snapshots` | `api.py` L171–176 |
 | 15 | `GET /export.csv` | Query: `start?`, `end?`, `strategy_id?`, `recompute?=false` | `text/csv; charset=utf-8`（含 UTF-8 BOM `\ufeff`），最多导出近 1 年（`365` 自然日内）数据 | 400, 404, 503 | 同 `/picks`（按日评估收益） | `api.py` L179–196 |
-| 16 | `GET /share/package` | 无 | `application/zip`，文件名 `auction-surge-<version>.zip` | 501（缺 manifest 或前端产物）, 503 | 无（内存中生成 ZIP） | `api.py` L198–211 |
+| 16 | `GET /share/package` | 无 | `application/zip`，文件名 `auction-surge-<version>.zip`（后端保留；前端按钮默认通过 `SHOW_SHARE_PACKAGE_BTN = false` 隐藏） | 501（缺 manifest 或前端产物）, 503 | 无（内存中生成 ZIP） | `api.py` L198–211 |
 
 ### 2.2 `GET /picks` 核心响应字段
 
