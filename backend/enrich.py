@@ -22,6 +22,7 @@ from typing import Any
 import polars as pl
 
 from .fields import ENRICHED_FIELDS, to_float
+from .store import archive_taxonomy_file, resolve_taxonomy_file
 from .strategy import validate_strategy
 
 logger = logging.getLogger(__name__)
@@ -29,11 +30,13 @@ logger = logging.getLogger(__name__)
 _DATE_DIR_RE = re.compile(r"^date=(\d{4}-\d{2}-\d{2})$")
 _HISTORY_LOOKBACK_DAYS = 25
 _CLIP_BOUND = 5.0
+_SHRINK_K = 8.0
 _CONCEPT_MIN_SIZE = 8
 _CONCEPT_MAX_SIZE = 150
 _CONCEPT_MIN_ACTIVE = 5
+_CONCEPT_ST_RE = re.compile(r"(?:^|[^A-Za-z])ST(?![A-Za-z])")
 _CONCEPT_NOISE_KW: tuple[str, ...] = (
-    "融券", "股通", "MSCI", "标普", "富时", "同花顺", "ST", "百元", "高股息",
+    "融券", "股通", "MSCI", "标普", "富时", "同花顺", "百元", "高股息",
     "证金", "汇金", "社保", "QFII", "中字头", "央企", "国企改革", "专精特新",
     "小盘", "大盘", "微盘", "昨日", "连板", "涨停", "新股", "次新", "重组", "股权转让",
 )
@@ -42,9 +45,13 @@ _CONCEPT_NOISE_KW: tuple[str, ...] = (
 BACKTEST_SUPPORTED_FIELDS = frozenset({
     "thscode", "ticker", "name",
     "auction_price", "auction_pct", "pre_close_price", "open_price", "float_market_cap",
-    "industry", "ind_open_avg", "ind_rel_open", "rel_ind_open", "ind_strong_n",
-    "top_concept", "concept_open_avg", "concept_rel_open", "rel_concept_open",
+    "industry", "ind_open_avg", "ind_open_median", "ind_rel_open", "rel_ind_open",
+    "ind_rel_median", "rel_ind_median",
+    "ind_strong_n", "ind_red_ratio", "ind_strong_ratio", "ind_near_limit_ratio",
+    "top_concept", "concept_open_avg", "concept_open_median", "concept_rel_open",
+    "rel_concept_open", "concept_rel_median", "rel_concept_median",
     "concept_mean_rel_open", "concept_strong_n",
+    "concept_red_ratio", "concept_strong_ratio", "concept_near_limit_ratio",
     "prev_pct", "ret_3d", "ret_5d", "ret_20d", "ma20_bias",
     "prev_turnover", "prev_amp", "prev_close_pos", "prev_amount",
     "prev_limit_ups", "prev2_limit_ups", "lu_20d",
@@ -67,9 +74,10 @@ SIGNAL_ORDER: tuple[str, ...] = (
 )
 
 
-def _is_star_or_bj(thscode: str) -> bool:
+def _is_bj(thscode: str) -> bool:
+    """北交所标的 (.BJ 或 4/8/92 开头); 截面统计包含主板与双创, 仅排除北交所与 ST。"""
     code = thscode.split(".", 1)[0]
-    return thscode.endswith(".BJ") or code.startswith(("688", "689", "4", "8", "92"))
+    return thscode.endswith(".BJ") or code.startswith(("4", "8", "92"))
 
 
 def _finite(v: Any) -> float | None:
@@ -85,6 +93,78 @@ def _round_opt(v: float | None, nd: int = 4) -> float | None:
 def _clip_pct(v: float) -> float:
     """单只股票竞价涨幅截尾至 [-5%, +5%], 防止一字板拉偏板块均值。"""
     return max(-_CLIP_BOUND, min(_CLIP_BOUND, v))
+
+
+def _is_concept_noise(name: str) -> bool:
+    """宽基/风格/ST 噪声概念判定; ST 使用词边界避免误删 BEST芯片/MSTAR。"""
+    return any(k in name for k in _CONCEPT_NOISE_KW) or bool(_CONCEPT_ST_RE.search(name))
+
+
+def _median(vals: list[float]) -> float | None:
+    """标准中位数 (偶数样本取中间两数平均)。"""
+    if not vals:
+        return None
+    s = sorted(vals)
+    m = len(s) // 2
+    return (s[m - 1] + s[m]) / 2.0 if len(s) % 2 == 0 else s[m]
+
+
+def _limit_pct(thscode: str, name: str = "") -> float:
+    """按板块法定涨跌幅近似 (新股首 5 日无涨跌幅限制未单独区分)。"""
+    if "ST" in name.upper():
+        return 5.0
+    if _is_bj(thscode):
+        return 30.0
+    code = thscode.split(".", 1)[0]
+    if code.startswith(("30", "688", "689")):
+        return 20.0
+    return 10.0
+
+
+def _sector_stats(
+    raw_pcts: list[float],
+    clip_pcts: list[float],
+    strong_n: int,
+    near_limit_n: int,
+    mkt_clip_avg: float,
+    mkt_med: float,
+    shrink_k: float = _SHRINK_K,
+) -> dict[str, Any]:
+    """计算单行业/概念 V1 截尾均值与 V2 多维强度 (原始均值/收缩中位/红盘/强势/涨停共振/热度)。"""
+    n = len(raw_pcts)
+    clip_avg = sum(clip_pcts) / n
+    raw_avg = sum(raw_pcts) / n
+    med_raw = _median(raw_pcts)
+    assert med_raw is not None
+    w = n / (n + shrink_k)
+    med_adj = w * med_raw + (1.0 - w) * mkt_med
+    red_n = sum(1 for x in raw_pcts if x > 0)
+    red_ratio = (red_n / n) * 100.0
+    strong_ratio = (strong_n / n) * 100.0
+    near_limit_ratio = (near_limit_n / n) * 100.0
+    near_bonus = 0.05 * near_limit_ratio if near_limit_n >= 2 else 0.0
+    heat = med_adj + w * (0.02 * strong_ratio + near_bonus)
+    return {
+        "clip_avg": clip_avg,
+        "clip_rel": clip_avg - mkt_clip_avg,
+        "raw_avg": raw_avg,
+        "med_raw": med_raw,
+        "med_adj": med_adj,
+        "med_rel": med_adj - mkt_med,
+        "red_n": red_n,
+        "red_ratio": red_ratio,
+        "strong_n": strong_n,
+        "strong_ratio": strong_ratio,
+        "near_limit_n": near_limit_n,
+        "near_limit_ratio": near_limit_ratio,
+        "heat": heat,
+        "count": n,
+    }
+
+
+def _sector_rank_key(name: str, st: dict[str, Any]) -> tuple[float, float, float, float, str]:
+    """统一板块排序键: heat / strong_ratio / red_ratio / near_limit_ratio 降序, 名称字典序升序。"""
+    return (-st["heat"], -st["strong_ratio"], -st["red_ratio"], -st["near_limit_ratio"], name)
 
 
 # ------------------------------------------------------------------ 信号与评分
@@ -292,21 +372,27 @@ class LocalEnricher:
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = Path(data_dir)
         self._lock = threading.RLock()
-        self._hy_cache: tuple[float, dict[str, str]] | None = None
-        self._gn_cache: tuple[float, dict[str, tuple[str, ...]]] | None = None
+        self._hy_cache: dict[Path, tuple[float, dict[str, str]]] = {}
+        self._gn_cache: dict[Path, tuple[float, dict[str, tuple[str, ...]]]] = {}
         self._kline_cache: dict[date, dict[str, dict[str, Any]]] = {}
         self._bt_cache: tuple[str, pl.DataFrame] | None = None
 
-    # ---- 行业映射 ----
-    def load_industry_map(self) -> dict[str, str]:
-        path = self.data_dir / "ext_data" / "ext_hy_ths" / "part.parquet"
+    # ---- 行业映射 (支持按目标日期读取 taxonomy/ 归档, 防止历史重算漂移) ----
+    def load_industry_map(
+        self, as_of: date | None = None, *, archive: bool = False,
+    ) -> dict[str, str]:
+        src = self.data_dir / "ext_data" / "ext_hy_ths" / "part.parquet"
+        if archive and as_of is not None:
+            archive_taxonomy_file(self.data_dir, "hy", src, as_of)
+        path = resolve_taxonomy_file(self.data_dir, "hy", src, as_of)
         try:
             mtime = path.stat().st_mtime
         except OSError:
             return {}
         with self._lock:
-            if self._hy_cache is not None and self._hy_cache[0] == mtime:
-                return self._hy_cache[1]
+            cached = self._hy_cache.get(path)
+            if cached is not None and cached[0] == mtime:
+                return cached[1]
         try:
             df = pl.read_parquet(path)
             sym_col = "symbol" if "symbol" in df.columns else "股票代码"
@@ -321,19 +407,27 @@ class LocalEnricher:
             logger.warning("auction_surge: 读取同花顺行业表失败: %s", exc)
             return {}
         with self._lock:
-            self._hy_cache = (mtime, out)
+            if len(self._hy_cache) >= 8:
+                del self._hy_cache[next(iter(self._hy_cache))]
+            self._hy_cache[path] = (mtime, out)
         return out
 
     # ---- 概念映射 (自动过滤宽基/大杂烩标签, 仅留成分股 8~150 只的细分题材) ----
-    def load_concept_map(self) -> dict[str, tuple[str, ...]]:
-        path = self.data_dir / "ext_data" / "ext_gn_ths" / "part.parquet"
+    def load_concept_map(
+        self, as_of: date | None = None, *, archive: bool = False,
+    ) -> dict[str, tuple[str, ...]]:
+        src = self.data_dir / "ext_data" / "ext_gn_ths" / "part.parquet"
+        if archive and as_of is not None:
+            archive_taxonomy_file(self.data_dir, "gn", src, as_of)
+        path = resolve_taxonomy_file(self.data_dir, "gn", src, as_of)
         try:
             mtime = path.stat().st_mtime
         except OSError:
             return {}
         with self._lock:
-            if self._gn_cache is not None and self._gn_cache[0] == mtime:
-                return self._gn_cache[1]
+            cached = self._gn_cache.get(path)
+            if cached is not None and cached[0] == mtime:
+                return cached[1]
         try:
             df = pl.read_parquet(path)
             sym_col = "symbol" if "symbol" in df.columns else "股票代码"
@@ -360,7 +454,7 @@ class LocalEnricher:
             valid = {
                 c for c, cnt in concept_counts.items()
                 if _CONCEPT_MIN_SIZE <= cnt <= _CONCEPT_MAX_SIZE
-                and not any(k in c for k in _CONCEPT_NOISE_KW)
+                and not _is_concept_noise(c)
             }
             out: dict[str, tuple[str, ...]] = {}
             for sym, items in sym_raw.items():
@@ -371,7 +465,9 @@ class LocalEnricher:
             logger.warning("auction_surge: 读取同花顺概念表失败: %s", exc)
             return {}
         with self._lock:
-            self._gn_cache = (mtime, out)
+            if len(self._gn_cache) >= 8:
+                del self._gn_cache[next(iter(self._gn_cache))]
+            self._gn_cache[path] = (mtime, out)
         return out
 
     # ---- 历史日K特征 (严格 date < target_date, 零未来函数) ----
@@ -501,9 +597,9 @@ class LocalEnricher:
         return out
 
     def preload(self, target_date: date) -> None:
-        """09:20 预热本地行业、概念与历史日K特征, 避免 09:25 磁盘 I/O。"""
-        self.load_industry_map()
-        self.load_concept_map()
+        """09:19:30 预热本地行业、概念与历史日K特征, 避免 09:20/09:25 磁盘 I/O。"""
+        self.load_industry_map(target_date, archive=True)
+        self.load_concept_map(target_date, archive=True)
         self.load_kline_features(target_date)
 
     # ---- 全市场快照增强 ----
@@ -514,9 +610,9 @@ class LocalEnricher:
         *,
         baseline_920: dict[str, tuple[float | None, float | None]] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        """对全市场快照注入 9:20 演变 + 行业/概念双共振 + 日K形态 + 12 信号标签 + 综合分。"""
-        hy_map = self.load_industry_map()
-        gn_map = self.load_concept_map()
+        """对全市场快照注入 9:20 演变 + 行业/概念双共振 (含 V2 多维) + 日K + 信号 + 综合分。"""
+        hy_map = self.load_industry_map(target_date, archive=True)
+        gn_map = self.load_concept_map(target_date, archive=True)
         kf_map = self.load_kline_features(target_date)
         has_hy = bool(hy_map)
         has_gn = bool(gn_map)
@@ -524,13 +620,17 @@ class LocalEnricher:
         has_920 = False
 
         enriched: list[dict[str, Any]] = []
-        # 用于计算市场/行业/概念 9:25 截面统计的普通有效股 (剔除 ST/科创/北交所/零成交)
+        # 用于计算市场/行业/概念 9:25 截面统计的有效股 (沪深主板+双创, 剔除 ST/北交所/零成交)
         mkt_pcts: list[float] = []
         mkt_clip_pcts: list[float] = []
-        ind_pcts: dict[str, list[float]] = {}
+        ind_raw_pcts: dict[str, list[float]] = {}
+        ind_clip_pcts: dict[str, list[float]] = {}
         ind_strong: dict[str, int] = {}
-        gn_pcts: dict[str, list[float]] = {}
+        ind_near_limit: dict[str, int] = {}
+        gn_raw_pcts: dict[str, list[float]] = {}
+        gn_clip_pcts: dict[str, list[float]] = {}
         gn_strong: dict[str, int] = {}
+        gn_near_limit: dict[str, int] = {}
 
         for raw in rows:
             r = dict(raw)
@@ -579,51 +679,70 @@ class LocalEnricher:
 
             enriched.append(r)
 
-            # 3) 累计全市场 & 行业 & 概念截面 (截尾 [-5%, +5%] 去极值)
+            # 3) 累计全市场 & 行业 & 概念截面 (同步收集原始涨幅与 ±5% 截尾涨幅)
             name = str(r.get("name") or "")
             if (
                 ap is not None
                 and (_finite(r.get("auction_price")) or 0) > 0
                 and (_finite(r.get("auction_volume")) or 0) > 0
                 and "ST" not in name.upper()
-                and not _is_star_or_bj(sym)
+                and not _is_bj(sym)
             ):
                 ap_clip = _clip_pct(ap)
+                is_strong = ap >= 1.5
+                is_near = ap >= 0.8 * _limit_pct(sym, name)
                 mkt_pcts.append(ap)
                 mkt_clip_pcts.append(ap_clip)
                 if ind:
-                    ind_pcts.setdefault(ind, []).append(ap_clip)
-                    if ap >= 1.5:
+                    ind_raw_pcts.setdefault(ind, []).append(ap)
+                    ind_clip_pcts.setdefault(ind, []).append(ap_clip)
+                    if is_strong:
                         ind_strong[ind] = ind_strong.get(ind, 0) + 1
+                    if is_near:
+                        ind_near_limit[ind] = ind_near_limit.get(ind, 0) + 1
                 if has_gn:
                     for c in gn_map.get(sym, ()):
-                        gn_pcts.setdefault(c, []).append(ap_clip)
-                        if ap >= 1.5:
+                        gn_raw_pcts.setdefault(c, []).append(ap)
+                        gn_clip_pcts.setdefault(c, []).append(ap_clip)
+                        if is_strong:
                             gn_strong[c] = gn_strong.get(c, 0) + 1
+                        if is_near:
+                            gn_near_limit[c] = gn_near_limit.get(c, 0) + 1
 
         mkt_avg = sum(mkt_pcts) / len(mkt_pcts) if mkt_pcts else None
         mkt_clip_avg = sum(mkt_clip_pcts) / len(mkt_clip_pcts) if mkt_clip_pcts else None
-        mkt_sorted = sorted(mkt_pcts)
-        mkt_med = mkt_sorted[len(mkt_sorted) // 2] if mkt_sorted else None
+        mkt_med = _median(mkt_pcts)
         red_ratio = (
             round(sum(1 for x in mkt_pcts if x > 0) / len(mkt_pcts) * 100.0, 1)
             if mkt_pcts else None
         )
+        strong_ratio = (
+            round(sum(1 for x in mkt_pcts if x >= 1.5) / len(mkt_pcts) * 100.0, 1)
+            if mkt_pcts else None
+        )
 
-        ind_stats: dict[str, tuple[float, float, int, int]] = {}
-        gn_stats: dict[str, tuple[float, float, int, int]] = {}
-        if mkt_clip_avg is not None:
-            for ind_name, vals in ind_pcts.items():
-                avg_v = sum(vals) / len(vals)
-                ind_stats[ind_name] = (
-                    avg_v, avg_v - mkt_clip_avg, ind_strong.get(ind_name, 0), len(vals),
+        ind_stats: dict[str, dict[str, Any]] = {}
+        gn_stats: dict[str, dict[str, Any]] = {}
+        if mkt_clip_avg is not None and mkt_med is not None:
+            for ind_name, raw_vals in ind_raw_pcts.items():
+                ind_stats[ind_name] = _sector_stats(
+                    raw_vals,
+                    ind_clip_pcts[ind_name],
+                    ind_strong.get(ind_name, 0),
+                    ind_near_limit.get(ind_name, 0),
+                    mkt_clip_avg,
+                    mkt_med,
                 )
-            for c_name, vals in gn_pcts.items():
-                if len(vals) < _CONCEPT_MIN_ACTIVE:
+            for c_name, raw_vals in gn_raw_pcts.items():
+                if len(raw_vals) < _CONCEPT_MIN_ACTIVE:
                     continue
-                avg_v = sum(vals) / len(vals)
-                gn_stats[c_name] = (
-                    avg_v, avg_v - mkt_clip_avg, gn_strong.get(c_name, 0), len(vals),
+                gn_stats[c_name] = _sector_stats(
+                    raw_vals,
+                    gn_clip_pcts[c_name],
+                    gn_strong.get(c_name, 0),
+                    gn_near_limit.get(c_name, 0),
+                    mkt_clip_avg,
+                    mkt_med,
                 )
 
         # 4) 回填行业与概念截面字段、计算信号标签与综合分
@@ -634,51 +753,75 @@ class LocalEnricher:
             ap = _finite(r.get("auction_pct"))
             st = ind_stats.get(ind)
             if st is not None:
-                ind_avg, ind_rel, strong_n, _cnt = st
+                ind_avg = st["clip_avg"]
+                ind_med = st["med_adj"]
                 r["ind_open_avg"] = _round_opt(ind_avg, 2)
-                r["ind_rel_open"] = _round_opt(ind_rel, 2)
+                r["ind_open_median"] = _round_opt(ind_med, 2)
+                r["ind_rel_open"] = _round_opt(st["clip_rel"], 2)
                 r["rel_ind_open"] = _round_opt(ap - ind_avg, 2) if ap is not None else None
-                r["ind_strong_n"] = float(strong_n)
+                r["ind_rel_median"] = _round_opt(st["med_rel"], 2)
+                r["rel_ind_median"] = _round_opt(ap - ind_med, 2) if ap is not None else None
+                r["ind_strong_n"] = float(st["strong_n"])
+                r["ind_red_ratio"] = _round_opt(st["red_ratio"], 1)
+                r["ind_strong_ratio"] = _round_opt(st["strong_ratio"], 1)
+                r["ind_near_limit_ratio"] = _round_opt(st["near_limit_ratio"], 1)
             else:
                 r["ind_open_avg"] = None
+                r["ind_open_median"] = None
                 r["ind_rel_open"] = None
                 r["rel_ind_open"] = None
+                r["ind_rel_median"] = None
+                r["rel_ind_median"] = None
                 r["ind_strong_n"] = None
+                r["ind_red_ratio"] = None
+                r["ind_strong_ratio"] = None
+                r["ind_near_limit_ratio"] = None
 
             matched_gn = [c for c in gn_map.get(sym, ()) if c in gn_stats] if has_gn else []
             if matched_gn:
-                best_c = max(
-                    matched_gn,
-                    key=lambda c: (gn_stats[c][0], gn_stats[c][2], c),
-                )
-                c_avg, c_rel, c_sn, _c_cnt = gn_stats[best_c]
-                c_mean_rel = sum(gn_stats[c][1] for c in matched_gn) / len(matched_gn)
+                best_c = min(matched_gn, key=lambda c: _sector_rank_key(c, gn_stats[c]))
+                cst = gn_stats[best_c]
+                c_avg = cst["clip_avg"]
+                c_med = cst["med_adj"]
+                c_mean_rel = sum(gn_stats[c]["clip_rel"] for c in matched_gn) / len(matched_gn)
                 r["top_concept"] = best_c
                 r["concept_open_avg"] = _round_opt(c_avg, 2)
-                r["concept_rel_open"] = _round_opt(c_rel, 2)
+                r["concept_open_median"] = _round_opt(c_med, 2)
+                r["concept_rel_open"] = _round_opt(cst["clip_rel"], 2)
                 r["rel_concept_open"] = _round_opt(ap - c_avg, 2) if ap is not None else None
+                r["concept_rel_median"] = _round_opt(cst["med_rel"], 2)
+                r["rel_concept_median"] = _round_opt(ap - c_med, 2) if ap is not None else None
                 r["concept_mean_rel_open"] = _round_opt(c_mean_rel, 2)
-                r["concept_strong_n"] = float(c_sn)
+                r["concept_strong_n"] = float(cst["strong_n"])
+                r["concept_red_ratio"] = _round_opt(cst["red_ratio"], 1)
+                r["concept_strong_ratio"] = _round_opt(cst["strong_ratio"], 1)
+                r["concept_near_limit_ratio"] = _round_opt(cst["near_limit_ratio"], 1)
             else:
                 r["top_concept"] = ""
                 r["concept_open_avg"] = None
+                r["concept_open_median"] = None
                 r["concept_rel_open"] = None
                 r["rel_concept_open"] = None
+                r["concept_rel_median"] = None
+                r["rel_concept_median"] = None
                 r["concept_mean_rel_open"] = None
                 r["concept_strong_n"] = None
+                r["concept_red_ratio"] = None
+                r["concept_strong_ratio"] = None
+                r["concept_near_limit_ratio"] = None
 
             sigs = compute_signals(r)
             r["signals"] = sigs
             r["signal_tags"] = ",".join(s["label"] for s in sigs)
             r["alpha_score"] = compute_alpha_score(r, sigs)
 
-            # 全市场机会统计 (仅计正常可交易主板/创业板非 ST)
+            # 全市场机会统计 (沪深主板+双创非 ST, 排除北交所)
             name = str(r.get("name") or "")
             if (
                 ap is not None
                 and (_finite(r.get("auction_volume")) or 0) > 0
                 and "ST" not in name.upper()
-                and not _is_star_or_bj(sym)
+                and not _is_bj(sym)
             ):
                 for s in sigs:
                     lbl = s["label"]
@@ -688,30 +831,44 @@ class LocalEnricher:
             {
                 "name": ind_name.split("-", 1)[0] if "-" in ind_name else ind_name,
                 "full": ind_name,
-                "avg": round(avg_v, 2),
-                "rel": round(rel_v, 2),
-                "strong_n": strong_n,
-                "count": cnt,
+                "avg": round(st["clip_avg"], 2),
+                "raw_avg": round(st["raw_avg"], 2),
+                "median": round(st["med_adj"], 2),
+                "med_raw": round(st["med_raw"], 2),
+                "rel": round(st["clip_rel"], 2),
+                "red_ratio": round(st["red_ratio"], 1),
+                "strong_n": st["strong_n"],
+                "strong_ratio": round(st["strong_ratio"], 1),
+                "near_limit_n": st["near_limit_n"],
+                "near_limit_ratio": round(st["near_limit_ratio"], 1),
+                "heat": round(st["heat"], 3),
+                "count": st["count"],
             }
-            for ind_name, (avg_v, rel_v, strong_n, cnt) in sorted(
-                ((k, v) for k, v in ind_stats.items() if v[3] >= _CONCEPT_MIN_ACTIVE),
-                key=lambda kv: kv[1][0],
-                reverse=True,
+            for ind_name, st in sorted(
+                ((k, v) for k, v in ind_stats.items() if v["count"] >= _CONCEPT_MIN_ACTIVE),
+                key=lambda kv: _sector_rank_key(kv[0], kv[1]),
             )[:3]
         ]
 
         top_concepts = [
             {
                 "name": c_name,
-                "avg": round(avg_v, 2),
-                "rel": round(rel_v, 2),
-                "strong_n": strong_n,
-                "count": cnt,
+                "avg": round(st["clip_avg"], 2),
+                "raw_avg": round(st["raw_avg"], 2),
+                "median": round(st["med_adj"], 2),
+                "med_raw": round(st["med_raw"], 2),
+                "rel": round(st["clip_rel"], 2),
+                "red_ratio": round(st["red_ratio"], 1),
+                "strong_n": st["strong_n"],
+                "strong_ratio": round(st["strong_ratio"], 1),
+                "near_limit_n": st["near_limit_n"],
+                "near_limit_ratio": round(st["near_limit_ratio"], 1),
+                "heat": round(st["heat"], 3),
+                "count": st["count"],
             }
-            for c_name, (avg_v, rel_v, strong_n, cnt) in sorted(
+            for c_name, st in sorted(
                 gn_stats.items(),
-                key=lambda kv: kv[1][0],
-                reverse=True,
+                key=lambda kv: _sector_rank_key(kv[0], kv[1]),
             )[:3]
         ]
 
@@ -719,6 +876,7 @@ class LocalEnricher:
             "med_pct": _round_opt(mkt_med, 2),
             "avg_pct": _round_opt(mkt_avg, 2),
             "red_ratio": red_ratio,
+            "strong_ratio": strong_ratio,
             "total_stocks": len(mkt_pcts),
             "top_industries": top_industries,
             "top_concepts": top_concepts,
@@ -733,11 +891,11 @@ class LocalEnricher:
         return enriched, summary
 
     # ------------------------------------------------------------------ 历史回测引擎
-    def _load_backtest_panel(self) -> pl.DataFrame:
+    def _load_backtest_panel(self, *, shrink_k: float = _SHRINK_K) -> pl.DataFrame:
         days = self._enriched_days()
         if len(days) < 30:
             raise ValueError("本地 kline_daily_enriched 历史日K不足 30 个交易日，无法回测")
-        key = f"{days[-1][0].isoformat()}:{len(days)}"
+        key = f"{days[-1][0].isoformat()}:{len(days)}:{shrink_k}"
         with self._lock:
             if self._bt_cache is not None and self._bt_cache[0] == key:
                 return self._bt_cache[1]
@@ -802,9 +960,28 @@ class LocalEnricher:
             pl.col("close").shift(6).over("symbol").alias("c6"),
             pl.col("close").shift(21).over("symbol").alias("c21"),
             pl.col("close").shift(1).rolling_mean(20).over("symbol").alias("ma20"),
+            pl.col("date").shift(-1).over("symbol").alias("next_date"),
+            pl.col("volume").shift(-1).over("symbol").alias("next_vol"),
             pl.col("close").shift(-1).over("symbol").alias("next_close"),
             pl.col("high").shift(-1).over("symbol").alias("next_high"),
         ])
+
+        all_dates = sorted(df["date"].unique().to_list())
+        # R2: 仅当个股下一条记录确为市场次一交易日且有成交 (next_vol > 0) 才计入 T+1, 防停牌跨期失真
+        if len(all_dates) >= 2:
+            next_day_df = pl.DataFrame({
+                "date": all_dates[:-1],
+                "_expected_next_date": all_dates[1:],
+            })
+            df = df.join(next_day_df, on="date", how="left")
+        else:
+            df = df.with_columns(pl.lit(None, dtype=pl.Date).alias("_expected_next_date"))
+        valid_next = (
+            pl.col("next_date").is_not_null()
+            & (pl.col("next_date") == pl.col("_expected_next_date"))
+            & (pl.col("next_vol") > 0)
+            & (pl.col("next_close") > 0)
+        )
 
         df = df.with_columns([
             pl.col("symbol").alias("thscode"),
@@ -829,12 +1006,20 @@ class LocalEnricher:
             .otherwise(0.5)
             .alias("prev_close_pos"),
             (pl.col("close") / pl.col("open") - 1.0).alias("t0"),
-            (pl.col("next_close") / pl.col("close") - 1.0).alias("t1"),
-            (pl.col("next_close") / pl.col("open") - 1.0).alias("total"),
-            (pl.col("next_high") / pl.col("open") - 1.0).alias("max_t1"),
+            pl.when(valid_next)
+            .then(pl.col("next_close") / pl.col("close") - 1.0)
+            .otherwise(None)
+            .alias("t1"),
+            pl.when(valid_next)
+            .then(pl.col("next_close") / pl.col("open") - 1.0)
+            .otherwise(None)
+            .alias("total"),
+            pl.when(valid_next)
+            .then(pl.col("next_high") / pl.col("open") - 1.0)
+            .otherwise(None)
+            .alias("max_t1"),
         ])
 
-        all_dates = sorted(df["date"].unique().to_list())
         valid_dates = all_dates[25:-1]
         df = df.filter(
             pl.col("date").is_in(valid_dates)
@@ -846,35 +1031,75 @@ class LocalEnricher:
             & pl.col("total").is_not_null()
         )
 
-        # 计算行业、概念与市场截面 (同实盘口径: 普通主板/创业板非 ST 股票, 截尾 [-5%, +5%])
-        df = df.with_columns(
-            pl.col("auction_pct").clip(-_CLIP_BOUND, _CLIP_BOUND).alias("_ap_clip"),
+        # 计算市场/行业/概念截面 (沪深主板+双创非 ST, 排除北交; V1 截尾 + V2 多维)
+        limit_expr = (
+            pl.when(pl.col("name").fill_null("").str.to_uppercase().str.contains("ST"))
+            .then(5.0)
+            .when(
+                pl.col("thscode").str.ends_with(".BJ")
+                | pl.col("ticker").str.starts_with("4")
+                | pl.col("ticker").str.starts_with("8")
+                | pl.col("ticker").str.starts_with("92")
+            )
+            .then(30.0)
+            .when(
+                pl.col("ticker").str.starts_with("30")
+                | pl.col("ticker").str.starts_with("688")
+                | pl.col("ticker").str.starts_with("689")
+            )
+            .then(20.0)
+            .otherwise(10.0)
         )
+        df = df.with_columns([
+            pl.col("auction_pct").clip(-_CLIP_BOUND, _CLIP_BOUND).alias("_ap_clip"),
+            (pl.col("auction_pct") >= 0.8 * limit_expr).cast(pl.Float64).alias("_is_near_limit"),
+        ])
         normal = df.filter(
             ~pl.col("thscode").str.ends_with(".BJ")
-            & ~pl.col("ticker").str.starts_with("688")
-            & ~pl.col("ticker").str.starts_with("689")
+            & ~pl.col("ticker").str.starts_with("4")
+            & ~pl.col("ticker").str.starts_with("8")
+            & ~pl.col("ticker").str.starts_with("92")
             & ~pl.col("name").fill_null("").str.to_uppercase().str.contains("ST")
         )
+        mkt_agg = normal.group_by("date").agg([
+            pl.col("_ap_clip").mean().alias("_mkt_open_avg"),
+            pl.col("auction_pct").median().alias("_mkt_med"),
+            pl.col("t0").mean().alias("_mkt_t0"),
+            pl.col("total").mean().alias("_mkt_tot"),
+        ])
+        mkt_med_df = mkt_agg.select(["date", "_mkt_med"])
         ind_agg = (
             normal.filter(pl.col("industry") != "")
             .group_by(["date", "industry"])
             .agg([
-                pl.len().alias("_ind_n"),
+                pl.len().cast(pl.Float64).alias("_ind_n"),
                 pl.col("_ap_clip").mean().alias("ind_open_avg"),
+                pl.col("auction_pct").mean().alias("_ind_raw_avg"),
+                pl.col("auction_pct").median().alias("_ind_med_raw"),
+                (pl.col("auction_pct") > 0).sum().cast(pl.Float64).alias("_ind_red_n"),
                 (pl.col("auction_pct") >= 1.5).sum().cast(pl.Float64).alias("ind_strong_n"),
+                pl.col("_is_near_limit").sum().alias("_ind_near_n"),
             ])
+            .join(mkt_med_df, on="date", how="left")
+            .with_columns([
+                (pl.col("_ind_n") / (pl.col("_ind_n") + shrink_k)).alias("_ind_w"),
+                (pl.col("_ind_red_n") / pl.col("_ind_n") * 100.0).alias("ind_red_ratio"),
+                (pl.col("ind_strong_n") / pl.col("_ind_n") * 100.0).alias("ind_strong_ratio"),
+                (pl.col("_ind_near_n") / pl.col("_ind_n") * 100.0).alias("ind_near_limit_ratio"),
+            ])
+            .with_columns(
+                (
+                    pl.col("_ind_w") * pl.col("_ind_med_raw")
+                    + (1.0 - pl.col("_ind_w")) * pl.col("_mkt_med")
+                ).alias("ind_open_median"),
+            )
+            .drop(["_mkt_med", "_ind_w", "_ind_red_n", "_ind_near_n"])
         )
-        mkt_agg = normal.group_by("date").agg([
-            pl.col("_ap_clip").mean().alias("_mkt_open_avg"),
-            pl.col("t0").mean().alias("_mkt_t0"),
-            pl.col("total").mean().alias("_mkt_tot"),
-        ])
         df = df.join(ind_agg, on=["date", "industry"], how="left").join(
             mkt_agg, on="date", how="left",
         )
 
-        # 概念双轨截面 (清洗后 8~150 成分股细分题材)
+        # 概念双轨截面 (8~150 成分股细分题材; R3: normal 统计 c_stats, 全量 df 回填)
         gn_map = self.load_concept_map()
         if gn_map:
             gn_syms: list[str] = []
@@ -885,31 +1110,71 @@ class LocalEnricher:
                     gn_names.append(c)
             gn_pairs = pl.DataFrame({"thscode": gn_syms, "concept": gn_names})
             gn_daily = (
-                normal.select(["date", "thscode", "auction_pct", "_ap_clip"])
+                normal.select(["date", "thscode", "auction_pct", "_ap_clip", "_is_near_limit"])
                 .join(gn_pairs, on="thscode", how="inner")
             )
             c_stats = (
                 gn_daily.group_by(["date", "concept"])
                 .agg([
-                    pl.len().alias("_gn_n"),
+                    pl.len().cast(pl.Float64).alias("_gn_n"),
                     pl.col("_ap_clip").mean().alias("_gn_avg"),
+                    pl.col("auction_pct").mean().alias("_gn_raw_avg"),
+                    pl.col("auction_pct").median().alias("_gn_med_raw"),
+                    (pl.col("auction_pct") > 0).sum().cast(pl.Float64).alias("_gn_red_n"),
                     (pl.col("auction_pct") >= 1.5).sum().cast(pl.Float64).alias("_gn_strong_n"),
+                    pl.col("_is_near_limit").sum().alias("_gn_near_n"),
                 ])
                 .filter(pl.col("_gn_n") >= _CONCEPT_MIN_ACTIVE)
+                .join(mkt_med_df, on="date", how="left")
+                .with_columns([
+                    (pl.col("_gn_n") / (pl.col("_gn_n") + shrink_k)).alias("_gn_w"),
+                    (pl.col("_gn_red_n") / pl.col("_gn_n") * 100.0).alias("_gn_red_ratio"),
+                    (pl.col("_gn_strong_n") / pl.col("_gn_n") * 100.0).alias("_gn_strong_ratio"),
+                    (pl.col("_gn_near_n") / pl.col("_gn_n") * 100.0).alias("_gn_near_ratio"),
+                ])
+                .with_columns(
+                    (
+                        pl.col("_gn_w") * pl.col("_gn_med_raw")
+                        + (1.0 - pl.col("_gn_w")) * pl.col("_mkt_med")
+                    ).alias("_gn_med_adj"),
+                )
+                .with_columns(
+                    (
+                        pl.col("_gn_med_adj")
+                        + pl.col("_gn_w")
+                        * (
+                            0.02 * pl.col("_gn_strong_ratio")
+                            + pl.when(pl.col("_gn_near_n") >= 2.0)
+                            .then(0.05 * pl.col("_gn_near_ratio"))
+                            .otherwise(0.0)
+                        )
+                    ).alias("_gn_heat"),
+                )
             )
             sym_gn = (
-                gn_daily.select(["date", "thscode", "concept"])
+                df.select(["date", "thscode"])
+                .join(gn_pairs, on="thscode", how="inner")
                 .join(c_stats, on=["date", "concept"], how="inner")
                 .sort(
-                    ["date", "thscode", "_gn_avg", "_gn_strong_n", "concept"],
-                    descending=[False, False, True, True, False],
+                    [
+                        "date", "thscode",
+                        "_gn_heat", "_gn_strong_ratio", "_gn_red_ratio", "_gn_near_ratio",
+                        "concept",
+                    ],
+                    descending=[False, False, True, True, True, True, False],
                 )
                 .group_by(["date", "thscode"])
                 .agg([
                     pl.col("concept").first().alias("top_concept"),
                     pl.col("_gn_avg").first().alias("concept_open_avg"),
+                    pl.col("_gn_raw_avg").first().alias("_gn_top_raw_avg"),
+                    pl.col("_gn_med_adj").first().alias("concept_open_median"),
                     pl.col("_gn_strong_n").first().alias("concept_strong_n"),
+                    pl.col("_gn_red_ratio").first().alias("concept_red_ratio"),
+                    pl.col("_gn_strong_ratio").first().alias("concept_strong_ratio"),
+                    pl.col("_gn_near_ratio").first().alias("concept_near_limit_ratio"),
                     pl.col("_gn_avg").mean().alias("_gn_mean_avg"),
+                    pl.col("_gn_med_adj").mean().alias("_gn_mean_med_adj"),
                 ])
             )
             df = df.join(sym_gn, on=["date", "thscode"], how="left")
@@ -918,15 +1183,25 @@ class LocalEnricher:
             df = df.with_columns([
                 pl.lit("").alias("top_concept"),
                 pl.lit(None, dtype=pl.Float64).alias("concept_open_avg"),
+                pl.lit(None, dtype=pl.Float64).alias("_gn_top_raw_avg"),
+                pl.lit(None, dtype=pl.Float64).alias("concept_open_median"),
                 pl.lit(None, dtype=pl.Float64).alias("concept_strong_n"),
+                pl.lit(None, dtype=pl.Float64).alias("concept_red_ratio"),
+                pl.lit(None, dtype=pl.Float64).alias("concept_strong_ratio"),
+                pl.lit(None, dtype=pl.Float64).alias("concept_near_limit_ratio"),
                 pl.lit(None, dtype=pl.Float64).alias("_gn_mean_avg"),
+                pl.lit(None, dtype=pl.Float64).alias("_gn_mean_med_adj"),
             ])
 
         df = df.with_columns([
             (pl.col("ind_open_avg") - pl.col("_mkt_open_avg")).alias("ind_rel_open"),
             (pl.col("auction_pct") - pl.col("ind_open_avg")).alias("rel_ind_open"),
+            (pl.col("ind_open_median") - pl.col("_mkt_med")).alias("ind_rel_median"),
+            (pl.col("auction_pct") - pl.col("ind_open_median")).alias("rel_ind_median"),
             (pl.col("concept_open_avg") - pl.col("_mkt_open_avg")).alias("concept_rel_open"),
             (pl.col("auction_pct") - pl.col("concept_open_avg")).alias("rel_concept_open"),
+            (pl.col("concept_open_median") - pl.col("_mkt_med")).alias("concept_rel_median"),
+            (pl.col("auction_pct") - pl.col("concept_open_median")).alias("rel_concept_median"),
             (pl.col("_gn_mean_avg") - pl.col("_mkt_open_avg")).alias("concept_mean_rel_open"),
             (pl.col("t0") - pl.col("_mkt_t0")).alias("t0_ex"),
             (pl.col("total") - pl.col("_mkt_tot")).alias("tot_ex"),
@@ -1097,6 +1372,8 @@ class LocalEnricher:
                     expr = expr & pl.any_horizontal([
                         col.fill_null("").str.contains(t, literal=True) for t in toks
                     ])
+                else:
+                    expr = expr & pl.lit(False)
             elif op == "not_contains":
                 expr = expr & ~col.fill_null("").str.contains(str(val), literal=True)
             elif op == "startswith":
@@ -1112,7 +1389,8 @@ class LocalEnricher:
             sort_field, sort_desc = "alpha_score", True
 
         limit = s.get("limit") or 15
-        sub = panel.filter(expr & pl.col(sort_field).is_not_null())
+        # R3 修复: 不丢弃排序字段为空的命中标的, 与实盘 CompiledStrategy.rank 置底语义一致
+        sub = panel.filter(expr)
         if sub.is_empty():
             empty = {
                 "days": 0, "picks": 0, "per_day": 0.0,
@@ -1128,7 +1406,11 @@ class LocalEnricher:
             }
 
         top = (
-            sub.sort(["date", sort_field, "thscode"], descending=[False, sort_desc, False])
+            sub.sort(
+                ["date", sort_field, "thscode"],
+                descending=[False, sort_desc, False],
+                nulls_last=True,
+            )
             .group_by("date", maintain_order=True)
             .head(limit)
         )

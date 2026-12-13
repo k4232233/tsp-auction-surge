@@ -82,7 +82,19 @@ type SortKey =
   | 'rel_ind_open'
   | 'concept_rel_open'
   | 'concept_mean_rel_open'
+  | 'concept_open_median'
+  | 'concept_rel_median'
+  | 'rel_concept_median'
+  | 'concept_red_ratio'
+  | 'concept_strong_ratio'
+  | 'concept_near_limit_ratio'
   | 'ind_rel_open'
+  | 'ind_open_median'
+  | 'ind_rel_median'
+  | 'rel_ind_median'
+  | 'ind_red_ratio'
+  | 'ind_strong_ratio'
+  | 'ind_near_limit_ratio'
   | 'auction_delta_pct'
   | 'auction_amount'
   | 'calc_vol_ratio'
@@ -108,7 +120,19 @@ type OptionalColKey =
   | 'rel_ind_open'
   | 'concept_rel_open'
   | 'concept_mean_rel_open'
+  | 'concept_open_median'
+  | 'concept_rel_median'
+  | 'rel_concept_median'
+  | 'concept_red_ratio'
+  | 'concept_strong_ratio'
+  | 'concept_near_limit_ratio'
   | 'ind_rel_open'
+  | 'ind_open_median'
+  | 'ind_rel_median'
+  | 'rel_ind_median'
+  | 'ind_red_ratio'
+  | 'ind_strong_ratio'
+  | 'ind_near_limit_ratio'
   | 'auction_delta_pct'
   | 'auction_amount'
   | 'calc_vol_ratio'
@@ -131,33 +155,45 @@ interface ColDef {
 }
 
 const ALL_MIDDLE_COLS: ColDef[] = [
-  { key: 'top_concept', label: '领涨概念', align: 'left', defaultVisible: true, title: '当日涨幅最强的清洗后细分题材概念（8~150只成分股，无细分概念时回退显示所属行业）' },
+  { key: 'top_concept', label: '领涨概念', align: 'left', defaultVisible: true, title: '当日综合热度最强的清洗后细分题材概念（8~150只成分股，无细分概念时回退显示所属行业）' },
   { key: 'industry', label: '所属行业', align: 'left', defaultVisible: false, title: '同花顺所属行业' },
-  { key: 'alpha_score', label: '综合分', sortKey: 'alpha_score', defaultVisible: true, title: '行业+概念双共振、相对板块折溢价、筹码稳定度、流动性保护与盘口承接的 0~100 综合分' },
+  { key: 'alpha_score', label: '综合分', sortKey: 'alpha_score', defaultVisible: true, title: '行业+概念双共振、相对板块折溢价、筹码稳定度、流动性保护与盘口承接的 10~98 综合分' },
   { key: 'auction_price', label: '竞价价', sortKey: 'auction_price', defaultVisible: false },
   { key: 'auction_pct', label: '竞价涨幅', sortKey: 'auction_pct', defaultVisible: true },
   { key: 'rel_concept_open', label: '相对概念', sortKey: 'rel_concept_open', defaultVisible: true, title: '个股竞价涨幅 − 领涨概念截尾均值(±5%)（负值代表相对强势概念折价）' },
-  { key: 'rel_ind_open', label: '相对行业', sortKey: 'rel_ind_open', defaultVisible: true, title: '个股竞价涨幅 − 所属行业截尾均值(±5%)（负值代表相对强行业折价）' },
+  { key: 'rel_ind_open', label: '相对行业', sortKey: 'rel_ind_open', defaultVisible: false, title: '个股竞价涨幅 − 所属行业截尾均值(±5%)（负值代表相对强行业折价）' },
   { key: 'concept_rel_open', label: '概念强弱', sortKey: 'concept_rel_open', defaultVisible: false, title: '领涨概念截尾均值 − 全市场截尾均值' },
   { key: 'concept_mean_rel_open', label: '概念综合', sortKey: 'concept_mean_rel_open', defaultVisible: false, title: '该股全部清洗后细分概念的截尾均值平均 − 全市场截尾均值' },
+  { key: 'concept_open_median', label: '概念收缩中位', sortKey: 'concept_open_median', defaultVisible: false, title: '领涨概念小样本贝叶斯收缩后的标准中位数竞价涨幅 (k=8)' },
+  { key: 'concept_rel_median', label: '概念中位强弱', sortKey: 'concept_rel_median', defaultVisible: false, title: '领涨概念收缩中位数 − 全市场竞价中位数 (V2)' },
+  { key: 'rel_concept_median', label: '相对概念中位', sortKey: 'rel_concept_median', defaultVisible: false, title: '个股竞价涨幅 − 领涨概念收缩中位数 (V2，负值为相对折价)' },
+  { key: 'concept_red_ratio', label: '概念红盘率', sortKey: 'concept_red_ratio', defaultVisible: false, title: '领涨概念内 9:25 竞价涨幅 > 0 的有效股占比' },
+  { key: 'concept_strong_ratio', label: '概念强势率', sortKey: 'concept_strong_ratio', defaultVisible: false, title: '领涨概念内 9:25 竞价涨幅 ≥ 1.5% 的有效股占比' },
+  { key: 'concept_near_limit_ratio', label: '概念涨停共振', sortKey: 'concept_near_limit_ratio', defaultVisible: false, title: '领涨概念内接近涨停 (≥ 0.8×板块涨跌幅限制) 的有效股占比' },
   { key: 'ind_rel_open', label: '行业强弱', sortKey: 'ind_rel_open', defaultVisible: false, title: '所属行业截尾均值 − 全市场截尾均值' },
+  { key: 'ind_open_median', label: '行业收缩中位', sortKey: 'ind_open_median', defaultVisible: false, title: '所属行业小样本贝叶斯收缩后的标准中位数竞价涨幅 (k=8)' },
+  { key: 'ind_rel_median', label: '行业中位强弱', sortKey: 'ind_rel_median', defaultVisible: false, title: '所属行业收缩中位数 − 全市场竞价中位数 (V2)' },
+  { key: 'rel_ind_median', label: '相对行业中位', sortKey: 'rel_ind_median', defaultVisible: false, title: '个股竞价涨幅 − 所属行业收缩中位数 (V2，负值为相对折价)' },
+  { key: 'ind_red_ratio', label: '行业红盘率', sortKey: 'ind_red_ratio', defaultVisible: false, title: '所属行业内 9:25 竞价涨幅 > 0 的有效股占比' },
+  { key: 'ind_strong_ratio', label: '行业强势率', sortKey: 'ind_strong_ratio', defaultVisible: false, title: '所属行业内 9:25 竞价涨幅 ≥ 1.5% 的有效股占比' },
+  { key: 'ind_near_limit_ratio', label: '行业涨停共振', sortKey: 'ind_near_limit_ratio', defaultVisible: false, title: '所属行业内接近涨停 (≥ 0.8×板块涨跌幅限制) 的有效股占比' },
   { key: 'auction_delta_pct', label: '9:20→9:25', sortKey: 'auction_delta_pct', defaultVisible: true, title: '不可撤单阶段竞价演变（9:25 涨幅 − 9:20 涨幅）' },
   { key: 'auction_amount', label: '竞价额', sortKey: 'auction_amount', defaultVisible: true },
   { key: 'calc_vol_ratio', label: '竞价量比', sortKey: 'calc_vol_ratio', defaultVisible: true, title: '竞价量(手) × 240 / 前 5 个有效交易日日均成交量(手)' },
+  { key: 'unmatched_amount', label: '未匹配额', sortKey: 'unmatched_amount', defaultVisible: true, title: '未匹配量(手) × 100 × 竞价价（正数偏买盘抢筹，负数偏卖盘压单）' },
   { key: 'prev_pct', label: '昨涨 / 板', sortKey: 'prev_pct', defaultVisible: true },
-  { key: 'prev_turnover', label: '昨换手', sortKey: 'prev_turnover', defaultVisible: true },
+  { key: 'prev_turnover', label: '昨换手', sortKey: 'prev_turnover', defaultVisible: false },
   { key: 'auction_yesterday_ratio_pct', label: '昨比', sortKey: 'auction_yesterday_ratio_pct', defaultVisible: false },
   { key: 'auction_volume_ratio', label: '接口量比', sortKey: 'auction_volume_ratio', defaultVisible: false },
   { key: 'auction_turnover_pct', label: '竞价换手', sortKey: 'auction_turnover_pct', defaultVisible: false },
   { key: 'auction_unmatched', label: '未匹配量', sortKey: 'auction_unmatched', defaultVisible: false },
-  { key: 'unmatched_amount', label: '未匹配额', sortKey: 'unmatched_amount', defaultVisible: false },
   { key: 'float_market_cap', label: '流通市值', sortKey: 'float_market_cap', defaultVisible: false },
 ]
 
 const DEFAULT_VISIBLE_COLS = new Set<OptionalColKey>(
   ALL_MIDDLE_COLS.filter(c => c.defaultVisible).map(c => c.key),
 )
-const COLS_STORAGE_KEY = 'tsp-as-visible-cols-v3'
+const COLS_STORAGE_KEY = 'tsp-as-visible-cols-v4'
 
 function loadVisibleCols(): Set<OptionalColKey> {
   try {
@@ -572,8 +608,19 @@ export function AuctionSurgePage() {
         const indFull = String(r.industry ?? '')
         const indShort = indFull.includes('-') ? indFull.split('-')[0] : indFull
         const gnRel = num(r.concept_rel_open)
+        const gnMed = num(r.concept_open_median)
+        const gnRed = num(r.concept_red_ratio)
+        const gnStrong = num(r.concept_strong_ratio)
+        const gnNear = num(r.concept_near_limit_ratio)
+        const gnDetails = [
+          gnMed != null ? `收缩中位 ${fmtSignedPct(gnMed)}` : '',
+          gnRed != null ? `红盘 ${gnRed.toFixed(1)}%` : '',
+          gnStrong != null ? `强势 ${gnStrong.toFixed(1)}%` : '',
+          gnNear != null && gnNear > 0 ? `近涨停 ${gnNear.toFixed(1)}%` : '',
+        ].filter(Boolean).join(' · ')
         const gnTip = [
           gn ? `领涨概念：${gn}${gnRel != null ? `（相对大盘 ${fmtSignedPct(gnRel)}）` : ''}` : '无8~150只细分题材概念',
+          gnDetails ? `概念多维：${gnDetails}` : '',
           indFull ? `所属行业：${indFull}` : '',
         ].filter(Boolean).join('\n')
         return (
@@ -695,6 +742,39 @@ export function AuctionSurgePage() {
           </td>
         )
       }
+      case 'concept_open_median':
+      case 'concept_rel_median':
+      case 'rel_concept_median':
+      case 'ind_open_median':
+      case 'ind_rel_median':
+      case 'rel_ind_median': {
+        const v = num(r[col.key])
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right ${priceColorClass(v)}`}>
+            {fmtSignedPct(v)}
+          </td>
+        )
+      }
+      case 'concept_red_ratio':
+      case 'concept_strong_ratio':
+      case 'ind_red_ratio':
+      case 'ind_strong_ratio': {
+        const v = num(r[col.key])
+        return (
+          <td key={col.key} className="px-2.5 py-2 text-right">
+            {v == null ? '-' : `${v.toFixed(1)}%`}
+          </td>
+        )
+      }
+      case 'concept_near_limit_ratio':
+      case 'ind_near_limit_ratio': {
+        const v = num(r[col.key])
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right font-medium ${v != null && v >= 10 ? 'text-[#ff8fc6]' : ''}`}>
+            {v == null ? '-' : `${v.toFixed(1)}%`}
+          </td>
+        )
+      }
       case 'auction_delta_pct': {
         const v = num(r.auction_delta_pct)
         const mult = num(r.auction_amt_mult)
@@ -778,7 +858,7 @@ export function AuctionSurgePage() {
                 className={ghostBtnCls}
                 disabled={csvM.isPending}
                 onClick={() => csvM.mutate()}
-                title="按当前策略导出全部日期的出票与涨跌"
+                title="按当前策略导出近 1 年的出票与涨跌"
               >
                 {csvM.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                 导出 CSV
@@ -980,17 +1060,26 @@ export function AuctionSurgePage() {
                         <span className="text-[11px] text-[#7b6e97]">领涨概念</span>
                         {mkt.top_concepts!.map(gn => {
                           const isOn = keyword.trim() === gn.name
+                          const showAvg = gn.raw_avg ?? gn.avg
+                          const extra = [
+                            gn.median != null ? `收缩中位 ${fmtSignedPct(gn.median)}` : '',
+                            gn.red_ratio != null ? `红盘 ${gn.red_ratio.toFixed(1)}%` : '',
+                            gn.strong_ratio != null ? `强势 ${gn.strong_ratio.toFixed(1)}% (${gn.strong_n}只)` : `高开≥1.5% 共 ${gn.strong_n} 只`,
+                            gn.near_limit_n != null && gn.near_limit_n > 0
+                              ? `近涨停 ${gn.near_limit_n} 只 (${(gn.near_limit_ratio ?? 0).toFixed(1)}%)`
+                              : '',
+                          ].filter(Boolean).join('，')
                           return (
                             <button
                               key={gn.name}
                               type="button"
                               onClick={() => setKeyword(isOn ? '' : gn.name)}
-                              title={`${gn.name}（细分题材 ${gn.count} 只有效股，高开≥1.5% 共 ${gn.strong_n} 只，相对大盘 ${fmtSignedPct(gn.rel)}）点击筛选`}
+                              title={`${gn.name}（细分题材 ${gn.count} 只，真实均值 ${fmtSignedPct(showAvg)}，${extra}）点击筛选`}
                               className={`k-gn-chip inline-flex cursor-pointer items-center gap-1 px-2.5 py-0.5 text-[11px] ${isOn ? 'is-active' : ''}`}
                             >
                               <span>{gn.name}</span>
-                              <span className={`k-num font-bold ${priceColorClass(gn.avg)}`}>
-                                {fmtSignedPct(gn.avg)}
+                              <span className={`k-num font-bold ${priceColorClass(showAvg)}`}>
+                                {fmtSignedPct(showAvg)}
                               </span>
                             </button>
                           )
@@ -1002,17 +1091,26 @@ export function AuctionSurgePage() {
                         <span className="text-[11px] text-[#7b6e97]">领涨行业</span>
                         {mkt.top_industries.map(ind => {
                           const isOn = keyword.trim() === ind.name
+                          const showAvg = ind.raw_avg ?? ind.avg
+                          const extra = [
+                            ind.median != null ? `收缩中位 ${fmtSignedPct(ind.median)}` : '',
+                            ind.red_ratio != null ? `红盘 ${ind.red_ratio.toFixed(1)}%` : '',
+                            ind.strong_ratio != null ? `强势 ${ind.strong_ratio.toFixed(1)}% (${ind.strong_n}只)` : `高开≥1.5% 共 ${ind.strong_n} 只`,
+                            ind.near_limit_n != null && ind.near_limit_n > 0
+                              ? `近涨停 ${ind.near_limit_n} 只 (${(ind.near_limit_ratio ?? 0).toFixed(1)}%)`
+                              : '',
+                          ].filter(Boolean).join('，')
                           return (
                             <button
                               key={ind.full}
                               type="button"
                               onClick={() => setKeyword(isOn ? '' : ind.name)}
-                              title={`${ind.full}（成分股 ${ind.count} 只，高开≥1.5% 共 ${ind.strong_n} 只，相对大盘 ${fmtSignedPct(ind.rel)}）点击筛选`}
+                              title={`${ind.full}（成分股 ${ind.count} 只，真实均值 ${fmtSignedPct(showAvg)}，${extra}）点击筛选`}
                               className={`k-ind-chip inline-flex cursor-pointer items-center gap-1 px-2.5 py-0.5 text-[11px] ${isOn ? 'is-active' : ''}`}
                             >
                               <span>{ind.name}</span>
-                              <span className={`k-num font-bold ${priceColorClass(ind.avg)}`}>
-                                {fmtSignedPct(ind.avg)}
+                              <span className={`k-num font-bold ${priceColorClass(showAvg)}`}>
+                                {fmtSignedPct(showAvg)}
                               </span>
                             </button>
                           )

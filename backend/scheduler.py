@@ -1,7 +1,7 @@
 """页面自管的交易日调度 (单进程单实例, 后台守护线程, 1s 节拍)。
 
-- 09:20:00 预热代码表与本地历史/行业特征 (仅开启自动扫描时);
-- 09:20:10 采集不可撤单阶段基线快照 (stage=live), 用于计算 9:20→9:25 竞价演变;
+- 09:19:30 预热代码表与本地历史/行业特征 (仅开启自动扫描时, 错开 9:20 节点);
+- 09:20:10 采集不可撤单阶段基线快照 (stage=live, 09:21:00 截止), 计算 9:20→9:25 演变;
 - 09:25:10 自动扫描, 等终态就绪最晚到 09:30, 过窗不补扫;
 - 15:05:00 冻结全市场收盘值 (T+0 / T+1 口径), 失败每分钟重试到 20:00。
 """
@@ -23,9 +23,9 @@ from .store import AuctionSurgeStore
 
 logger = logging.getLogger(__name__)
 
-PRELOAD_AT = dt_time(9, 20)
+PRELOAD_AT = dt_time(9, 19, 30)
 BASELINE_AT = dt_time(9, 20, 10)
-BASELINE_END = dt_time(9, 24, 30)
+BASELINE_END = dt_time(9, 21)
 SCAN_AT = dt_time(9, 25, 10)
 SCAN_END = dt_time(9, 30)
 FREEZE_AT = dt_time(15, 5)

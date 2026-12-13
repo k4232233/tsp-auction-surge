@@ -187,6 +187,7 @@ def _universe(n: int) -> dict[str, dict]:
 def test_presets_validate_and_match_strategy_table():
     assert [p["id"] for p in PRESETS] == [
         "preset_sector_dip",
+        "preset_v2_median_dip",
         "preset_zt_pullback",
         "preset_yang_wash",
         "preset_relay_turn",
@@ -194,6 +195,15 @@ def test_presets_validate_and_match_strategy_table():
     ]
     for p in PRESETS:
         assert validate_strategy(p)["preset"] is True
+    v2 = preset_by_id("preset_v2_median_dip")
+    assert v2["name"] == "中位主线广度精选"
+    assert {"field": "ind_rel_median", "op": "gte", "value": 0.15} in v2["conditions"]
+    assert {"field": "concept_rel_median", "op": "gte", "value": 0.15} in v2["conditions"]
+    assert {"field": "concept_red_ratio", "op": "gte", "value": 50.0} in v2["conditions"]
+    assert {"field": "rel_ind_median", "op": "lte", "value": -0.8} in v2["conditions"]
+    assert v2["sort"] == {"field": "rel_concept_median", "desc": False}
+    zt = preset_by_id("preset_zt_pullback")
+    assert zt["sort"] == {"field": "rel_concept_open", "desc": False}
     mainline = preset_by_id("preset_mainline_surge")
     assert {"field": "auction_unmatched", "op": "gt", "value": 0.0} in mainline["conditions"]
     assert mainline["sort"] == {"field": "alpha_score", "desc": True}
@@ -585,24 +595,31 @@ def test_next_trading_day_uses_calendar_and_fails_closed_on_gaps(tmp_path):
     _, perf3, _, _ = _perf(tmp_path, _cn(wed, 10, 0), [], calendar=lambda: {mon, wed})
     assert perf3.next_trading_day(mon) == wed
     assert perf3.next_trading_day(wed) is None
+    # 早于日历起始日: 不误把日历首日当成次一交易日 (fail-closed)
+    old_day = date(2025, 1, 2)
+    assert perf3.next_trading_day(old_day) is None
 
 
 # ───────────────────────────── scheduler ─────────────────────────────
 
 def test_scheduler_runs_once_when_enabled_and_freezes(tmp_path):
     store = AuctionSurgeStore(tmp_path)
-    runs, baselines, freezes = [], [], []
+    preloads, runs, baselines, freezes = [], [], [], []
     scanner = SimpleNamespace(
-        preload_universe=lambda: ["600001.SH"],
+        preload_universe=lambda: preloads.append(True) or ["600001.SH"],
         capture_baseline_920=lambda: baselines.append(True) or 1,
         run=lambda **kw: runs.append(kw),
     )
     perf = SimpleNamespace(freeze=lambda d: freezes.append(d) or 1)
     sch = AuctionSurgeScheduler(store, scanner, perf, is_trading_day=lambda _n: True)
     sch.tick(_cn(D1, 9, 25, 10))
-    assert runs == [] and baselines == []  # 默认关闭
+    assert runs == [] and baselines == [] and preloads == []  # 默认关闭
     store.save_settings({"auto_enabled": True})
     sch._scan_done = None
+    sch.tick(_cn(D1, 9, 19, 29))
+    assert preloads == []  # 09:19:30 之前不预热
+    sch.tick(_cn(D1, 9, 19, 30))
+    assert len(preloads) == 1 and baselines == []  # 09:19:30 错峰预热, 尚未到 9:20:10
     sch.tick(_cn(D1, 9, 20, 10))
     sch.tick(_cn(D1, 9, 20, 15))
     assert len(baselines) == 1  # 9:20:10 只采集一次基线
@@ -620,10 +637,10 @@ def test_scheduler_runs_once_when_enabled_and_freezes(tmp_path):
 def test_scheduler_skips_holiday_and_late_start(tmp_path):
     store = AuctionSurgeStore(tmp_path)
     store.save_settings({"auto_enabled": True})
-    runs = []
+    runs, baselines = [], []
     scanner = SimpleNamespace(
         preload_universe=lambda: [],
-        capture_baseline_920=lambda: 0,
+        capture_baseline_920=lambda: baselines.append(True) or 1,
         run=lambda **kw: runs.append(kw),
     )
     sch = AuctionSurgeScheduler(store, scanner, SimpleNamespace(freeze=lambda d: 1),
@@ -631,6 +648,8 @@ def test_scheduler_skips_holiday_and_late_start(tmp_path):
     sch.tick(_cn(D1, 9, 26))
     sch2 = AuctionSurgeScheduler(store, scanner, SimpleNamespace(freeze=lambda d: 1),
                                  is_trading_day=lambda _n: True)
+    sch2.tick(_cn(D1, 9, 21, 0))  # 过 09:21 窗口不再补采 9:20 基线, 避免失真
+    assert baselines == []
     sch2.tick(_cn(D1, 9, 31))  # 过窗不补扫
     assert runs == []
 
@@ -680,7 +699,7 @@ def test_setup_registers_only_namespaced_routes():
 
 def test_api_strategy_crud_and_settings(client):
     r = client.get(f"{P}/strategies").json()
-    assert r["current"] == "preset_sector_dip" and len(r["items"]) == 5
+    assert r["current"] == "preset_sector_dip" and len(r["items"]) == 6
     new = client.post(f"{P}/strategies", json={
         "name": "我的", "base": {"valid_trade": True},
         "conditions": [{"field": "auction_pct", "op": "gte", "value": 2}],
@@ -724,6 +743,19 @@ def test_api_picks_official_vs_recomputed_and_csv(client):
     assert text.startswith("\ufeff日期") and "正式出票" in text and "T+1(%)" in text
     lines = text.strip().splitlines()
     assert len(lines) == 4 and lines[1].endswith(",-,-,-")
+
+    # 超过 1 年 (365 自然日) 前的历史记录不纳入 CSV 导出 (即便显式传入更早 start)
+    old_day = D1 - timedelta(days=366)
+    svc.store.write_picks(old_day, {
+        "date": old_day.isoformat(), "picked_at": _cn(old_day, 9, 25).isoformat(),
+        "trigger": "manual", "strategy": preset_by_id("preset_sector_dip"),
+        "items": [{**_enriched_item("600001.SH"), "rank": 1}],
+        "universe": 1, "rows": 1, "partial": False,
+    })
+    csv_old = client.get(
+        f"{P}/export.csv", params={"start": old_day.isoformat()},
+    ).content.decode("utf-8")
+    assert old_day.isoformat() not in csv_old and D0.isoformat() in csv_old
 
     prev = client.post(f"{P}/strategies/preview",
                        json={"strategy": preset_by_id("preset_sector_dip")}).json()
@@ -769,8 +801,8 @@ def test_share_package_installs_and_seeds_strategies(tmp_path, monkeypatch):
             items = c.get(f"{P}/strategies").json()["items"]
             assert items[0]["name"] == "我的策略"
             assert {
-                "preset_sector_dip", "preset_zt_pullback", "preset_yang_wash",
-                "preset_relay_turn", "preset_mainline_surge",
+                "preset_sector_dip", "preset_v2_median_dip", "preset_zt_pullback",
+                "preset_yang_wash", "preset_relay_turn", "preset_mainline_surge",
             } <= {i["id"] for i in items}
             # 已安装形态再「分享扩展包」: 复用已安装页面产物, 版本自动抬高, 能再次通过预检
             shared = c.get(f"{P}/share/package")
@@ -851,6 +883,7 @@ def test_store_migrates_v1_strategies_preserving_custom(tmp_path):
     assert "user_keep" in ids
     assert "preset_standard" not in ids
     assert "preset_sector_dip" in ids
+    assert "preset_v2_median_dip" in ids
     assert store.load_settings()["strategy_id"] == "preset_sector_dip"
 
 
@@ -994,4 +1027,97 @@ def test_concept_cleaning_clipped_mean_and_dual_resonance_scoring(tmp_path):
     }
     assert compute_alpha_score(high_liq, []) > compute_alpha_score(low_liq, []) + 7.0
     assert compute_alpha_score(high_liq, []) > compute_alpha_score(no_gn, [])
+
+    # 4) 截面统计包含双创 (创业板 30x + 科创板 688/689), 仅排除北交所 (.BJ) 与 ST
+    star_c, gem_c, bj_c = "688001.SH", "300001.SZ", "920001.BJ"
+    pl.DataFrame({
+        "symbol": [*codes, star_c, gem_c, bj_c, *weak_codes],
+        "所属同花顺行业": ["半导体"] * 13 + ["银行"] * 6,
+    }).write_parquet(hy_dir / "part.parquet")
+    enr2 = LocalEnricher(tmp_path)
+    rows2 = [
+        *[normalize_row(_item(c, auction_pct=1.0)) for c in codes],
+        normalize_row(_item(star_c, auction_pct=5.0)),
+        normalize_row(_item(gem_c, auction_pct=5.0)),
+        normalize_row(_item(bj_c, auction_pct=-5.0)),  # 北交所不计入截面
+        *[normalize_row(_item(c, auction_pct=0.0)) for c in weak_codes],
+    ]
+    erows2, summary2 = enr2.enrich_rows(rows2, D0)
+    by_code2 = {r["thscode"]: r for r in erows2}
+    # 半导体有效股 = 10只主板(1.0) + 1只科创(5.0) + 1只创业(5.0) = 12只, 不含北交(-5.0)
+    assert summary2["total_stocks"] == 18
+    expected_ind = (10 * 1.0 + 5.0 + 5.0) / 12
+    assert by_code2[codes[0]]["ind_open_avg"] == pytest.approx(expected_ind, abs=0.01)
+
+
+def test_phase1_phase2_v2_sector_heat_st_regex_and_taxonomy_archive(tmp_path):
+    import polars as pl
+
+    from backend.enrich import LocalEnricher
+
+    # 1) ST 词边界正则不误删 BEST芯片/MSTAR, 但过滤 ST板块/*ST概念
+    gn_dir = tmp_path / "ext_data" / "ext_gn_ths"
+    hy_dir = tmp_path / "ext_data" / "ext_hy_ths"
+    gn_dir.mkdir(parents=True, exist_ok=True)
+    hy_dir.mkdir(parents=True, exist_ok=True)
+
+    c_tide = [f"{600100 + i:06d}.SH" for i in range(10)]  # 10股半数涨停潮 (5只+10%, 5只0%)
+    c_flat = [f"{600200 + i:06d}.SH" for i in range(8)]   # 8股整体高开+3%
+    c_fake = [f"{600300 + i:06d}.SH" for i in range(10)]  # 10股单票公告假强 (1只+10%, 9只0%)
+    all_codes = c_tide + c_flat + c_fake
+
+    pl.DataFrame({
+        "symbol": all_codes,
+        "所属同花顺行业": ["行业A"] * 10 + ["行业B"] * 8 + ["行业C"] * 10,
+    }).write_parquet(hy_dir / "part.parquet")
+    pl.DataFrame({
+        "symbol": all_codes,
+        "所属概念": (
+            ["BEST芯片;ST板块;*ST概念"] * 10
+            + ["MSTAR概念"] * 8
+            + ["单票伪概念"] * 10
+        ),
+    }).write_parquet(gn_dir / "part.parquet")
+
+    enr = LocalEnricher(tmp_path)
+    gn_map = enr.load_concept_map(D0, archive=True)
+    assert gn_map[c_tide[0]] == ("BEST芯片",)
+    assert gn_map[c_flat[0]] == ("MSTAR概念",)
+
+    # 2) V2 综合热度排序: 半数涨停潮 > 整体高开+3% > 单票假强
+    rows = (
+        [normalize_row(_item(c, auction_pct=10.0)) for c in c_tide[:5]]
+        + [normalize_row(_item(c, auction_pct=0.0)) for c in c_tide[5:]]
+        + [normalize_row(_item(c, auction_pct=3.0)) for c in c_flat]
+        + [normalize_row(_item(c_fake[0], auction_pct=10.0))]
+        + [normalize_row(_item(c, auction_pct=0.0)) for c in c_fake[1:]]
+    )
+    erows, summary = enr.enrich_rows(rows, D0)
+    by_code = {r["thscode"]: r for r in erows}
+
+    # 偶数样本标准中位数: 28只股票中14只0.0、8只3.0、6只10.0 -> 索引13(0.0)与14(3.0)平均 = 1.50
+    assert summary["med_pct"] == pytest.approx(1.5, abs=0.01)
+    assert summary["strong_ratio"] is not None
+    assert [c["name"] for c in summary["top_concepts"]] == ["BEST芯片", "MSTAR概念", "单票伪概念"]
+    assert summary["top_concepts"][0]["raw_avg"] == pytest.approx(5.0, abs=0.01)
+    assert summary["top_concepts"][0]["near_limit_n"] == 5
+    assert by_code[c_tide[0]]["concept_near_limit_ratio"] == pytest.approx(50.0, abs=0.1)
+    assert by_code[c_tide[0]]["concept_red_ratio"] == pytest.approx(50.0, abs=0.1)
+    # 收缩系数 k=8.0: n=10, med_raw=5.0, mkt_med=1.5 -> med_adj=3.44, med_rel=1.94
+    assert by_code[c_tide[0]]["concept_open_median"] == pytest.approx(3.44, abs=0.01)
+    assert by_code[c_tide[0]]["ind_open_median"] == pytest.approx(3.44, abs=0.01)
+    assert by_code[c_tide[0]]["concept_rel_median"] == pytest.approx(1.94, abs=0.01)
+    assert by_code[c_tide[0]]["ind_rel_median"] == pytest.approx(1.94, abs=0.01)
+    assert by_code[c_tide[5]]["rel_concept_median"] == pytest.approx(-3.44, abs=0.01)
+    assert by_code[c_tide[5]]["rel_ind_median"] == pytest.approx(-3.44, abs=0.01)
+
+    # 3) 次日 D1 源表变更并归档后, 回查历史日 D0 仍读取 D0 归档, 不发生归属漂移
+    pl.DataFrame({
+        "symbol": all_codes,
+        "所属概念": ["新概念X"] * 10 + ["MSTAR概念"] * 8 + ["单票伪概念"] * 10,
+    }).write_parquet(gn_dir / "part.parquet")
+    gn_d1 = enr.load_concept_map(D1, archive=True)
+    gn_d0_again = enr.load_concept_map(D0, archive=True)
+    assert gn_d1[c_tide[0]] == ("新概念X",)
+    assert gn_d0_again[c_tide[0]] == ("BEST芯片",)
 

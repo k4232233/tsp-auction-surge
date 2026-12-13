@@ -100,16 +100,32 @@ export interface TopIndustry {
   name: string
   full: string
   avg: number
+  raw_avg?: number
+  median?: number
+  med_raw?: number
   rel: number
+  red_ratio?: number
   strong_n: number
+  strong_ratio?: number
+  near_limit_n?: number
+  near_limit_ratio?: number
+  heat?: number
   count: number
 }
 
 export interface TopConcept {
   name: string
   avg: number
+  raw_avg?: number
+  median?: number
+  med_raw?: number
   rel: number
+  red_ratio?: number
   strong_n: number
+  strong_ratio?: number
+  near_limit_n?: number
+  near_limit_ratio?: number
+  heat?: number
   count: number
 }
 
@@ -117,6 +133,7 @@ export interface MarketSummary {
   med_pct: number | null
   avg_pct: number | null
   red_ratio: number | null
+  strong_ratio?: number | null
   total_stocks: number
   top_industries: TopIndustry[]
   top_concepts?: TopConcept[]

@@ -245,8 +245,8 @@ it('renders market regime, multi-signal filter pills, column customizer, and bac
   mocks.picks.mockResolvedValue(picksResult({
     market_summary: {
       med_pct: -0.15, avg_pct: 0.1, red_ratio: 58.2, total_stocks: 4400,
-      top_industries: [{ name: '半导体', full: '半导体-芯片', avg: 1.45, rel: 1.35, strong_n: 8, count: 40 }],
-      top_concepts: [{ name: '光刻机', avg: 1.82, rel: 1.72, strong_n: 6, count: 28 }],
+      top_industries: [{ name: '半导体', full: '半导体-芯片', avg: 1.45, raw_avg: 1.85, median: 1.1, red_ratio: 72.5, rel: 1.35, strong_n: 8, strong_ratio: 20.0, near_limit_n: 2, near_limit_ratio: 5.0, count: 40 }],
+      top_concepts: [{ name: '光刻机', avg: 1.82, raw_avg: 2.65, median: 1.4, red_ratio: 82.1, rel: 1.72, strong_n: 6, strong_ratio: 21.4, near_limit_n: 3, near_limit_ratio: 10.7, count: 28 }],
       signals: { 首板弱转强: 3, 断板反包: 2 },
       has_kline: true, has_industry: true, has_concept: true, has_920: true,
     },
@@ -284,10 +284,22 @@ it('renders market regime, multi-signal filter pills, column customizer, and bac
   expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
   expect(container.querySelector('tbody tr')?.textContent).toContain('强势甲')
 
-  // 打开列设置并勾选「昨比」
+  // 默认列包含「未匹配额」, 默认隐藏「相对行业」「昨换手」及 V2 可选列
+  const headers = Array.from(container.querySelectorAll('thead th')).map(th => th.textContent?.trim() ?? '')
+  expect(headers).toContain('未匹配额')
+  expect(headers).not.toContain('相对行业')
+  expect(headers).not.toContain('昨换手')
+  expect(headers).not.toContain('概念收缩中位')
+  expect(container.textContent).toContain('+2.65%') // 领涨概念芯片优先显示真实均值 raw_avg
+
+  // 打开列设置并确认包含 V2 可选列
   const colBtn = container.querySelector('button[aria-label="列设置"]') as HTMLButtonElement
   await act(async () => { colBtn.click() })
   expect(container.textContent).toContain('自定义展示列')
+  expect(container.textContent).toContain('概念收缩中位')
+  expect(container.textContent).toContain('概念中位强弱')
+  expect(container.textContent).toContain('相对概念中位')
+  expect(container.textContent).toContain('概念涨停共振')
 
   // 点击回测按钮自动触发历史回测并展示结果
   const btBtn = container.querySelector('button[aria-label="历史回测"]') as HTMLButtonElement

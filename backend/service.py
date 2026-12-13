@@ -6,7 +6,7 @@ import io
 import logging
 import threading
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,7 @@ from .strategy import compile_strategy
 
 logger = logging.getLogger(__name__)
 
-MAX_EXPORT_DAYS = 400
+MAX_EXPORT_DAYS = 365  # 最多导出近 1 年 (365 自然日, 对齐 fuyao 交易日历覆盖窗口)
 
 
 def _stats(items: list[dict[str, Any]], key: str) -> dict[str, Any]:
@@ -185,10 +185,12 @@ class AuctionSurgeService:
     # ------------------------------------------------------------ export
     def export_csv(self, start: date | None, end: date | None,
                    strategy_id: str | None, *, recompute: bool = False) -> str:
+        earliest = self.performance.today() - timedelta(days=MAX_EXPORT_DAYS)
+        eff_start = max(start, earliest) if start is not None else earliest
         keys = [d["date"] for d in self.dates()]
         keys = sorted(
             k for k in keys
-            if (start is None or k >= start.isoformat()) and (end is None or k <= end.isoformat())
+            if k >= eff_start.isoformat() and (end is None or k <= end.isoformat())
         )[-MAX_EXPORT_DAYS:]
         cols = [(n, label + (f"({u})" if u else "")) for n, _, label, u in ALL_FIELDS]
         buf = io.StringIO()

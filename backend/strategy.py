@@ -92,11 +92,34 @@ PRESETS: tuple[dict[str, Any], ...] = (
         "limit": 8,
     },
     {
+        "id": "preset_v2_median_dip",
+        "name": "中位主线广度精选",
+        "description": (
+            "V2多维精选低吸。行业与概念收缩中位数(k=8)双跑赢大盘 + 领涨概念过半红盘验证广度"
+            " + 个股相对行业中位折价，低频高胜率（232日总盈亏+1.27%、次日冲高>1%达70.8%）。"
+        ),
+        "preset": True,
+        "base": copy.deepcopy(_DEFAULT_BASE),
+        "conditions": [
+            _cond("ind_rel_median", "gte", 0.15),
+            _cond("concept_rel_median", "gte", 0.15),
+            _cond("concept_red_ratio", "gte", 50.0),
+            _cond("rel_ind_median", "lte", -0.8),
+            _cond("auction_pct", "between", -3.5, 0.5),
+            _cond("prev_turnover", "lte", 6.0),
+            _cond("prev_amp", "lte", 6.0),
+            _cond("ret_3d", "gte", -3.0),
+            _cond("prev_amount", "gte", 100_000_000.0),
+        ],
+        "sort": {"field": "rel_concept_median", "desc": False},
+        "limit": 8,
+    },
+    {
         "id": "preset_zt_pullback",
         "name": "涨停基因分歧承接",
         "description": (
             "活跃股低吸。近20日有涨停基因 + 昨非涨停消化浮筹 + 今日相对行业折价微低开，"
-            "样本外T+0超额领跑。"
+            "按相对概念折价由深到浅排序，样本内外超额与次日冲高表现更稳。"
         ),
         "preset": True,
         "base": copy.deepcopy(_DEFAULT_BASE),
@@ -109,7 +132,7 @@ PRESETS: tuple[dict[str, Any], ...] = (
             _cond("prev_amp", "lte", 7.0),
             _cond("prev_amount", "gte", 100_000_000.0),
         ],
-        "sort": {"field": "alpha_score", "desc": True},
+        "sort": {"field": "rel_concept_open", "desc": False},
         "limit": 8,
     },
     {

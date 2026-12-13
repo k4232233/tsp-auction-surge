@@ -1,3 +1,14 @@
+> **[历史归档说明]** 本文档为项目立项初期的原始开发计划（L2 宿主内嵌方案，v2 草案），仅作历史需求与设计演进参考。
+>
+> 当前系统已演进为独立的 `tick-extension-package` v1 扩展包（`extension.yaml` `version: 1.2.0`），并完成了以下架构与业务升级：
+> - **工程形态**：由原计划的宿主内嵌路径（`backend/app/custom/auction_surge/`）独立为外部扩展包，接口前缀变更为 `/api/extensions/custom.auction_surge/*`，数据路径位于 `data/user_data/extensions/auction_surge/`。
+> - **扫描与增强**：新增 `09:20:10` 不可撤单基线采集，扫描触发调整为 `09:25:10`，扫描模式由“边取边筛”调整为“全量拉取 → 行业+概念双轨截面增强 → 统一筛选排序”。
+> - **策略与回测**：预设策略升级为 6 套实证预设（含 V2 中位主线广度精选），新增 12 项非互斥盘前信号、`alpha_score` 综合评分、V2 多维板块强度与 Polars 向量化本地历史回测。
+>
+> 最新实现请以 [design.md](design.md)、[algorithms-and-signals.md](algorithms-and-signals.md)、[api-and-data.md](api-and-data.md) 和 [operations-and-testing.md](operations-and-testing.md) 为准。
+
+---
+
 # 【竞价异动】扩展页 开发计划（v2，待确认）
 
 ## 0. 依据

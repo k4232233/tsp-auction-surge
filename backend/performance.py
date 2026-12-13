@@ -237,11 +237,14 @@ class Performance:
         self._calendar_cache = (today, days or None)
         return self._calendar_cache[1]
 
+    def today(self) -> date:
+        return self._clock().date()
+
     def next_trading_day(self, day: date) -> date | None:
         """次一交易日 (≤ 今天)。按实际交易日, 无法确定时返回 None (显示 '-')。"""
         today = self._clock().date()
         calendar = self._calendar_days()
-        if calendar:
+        if calendar and day >= min(calendar):
             later = sorted(d for d in calendar if day < d <= today)
             return later[0] if later else None
         later = [d for d in self.known_trading_days() if d > day]

@@ -8,6 +8,7 @@
     snapshots/<date>.meta.json       快照元数据 (阶段 / 条数 / 失败批次 / 耗时)
     picks/<date>.json                当日正式出票记录 (含当时策略定义副本)
     closes/<date>.parquet            15:05 全市场收盘冻结 (T+0 / T+1 计算口径)
+    taxonomy/{hy,gn}_<date>.parquet  同花顺行业/概念按内容哈希去重归档 (历史重算防漂移)
 
 所有写入走「临时文件 + os.replace」原子替换。
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import json
 import os
 import re
@@ -39,7 +41,7 @@ from .strategy import (
 
 _DATE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.(parquet|json)$")
 _SNAPSHOT_CACHE_SIZE = 4
-_STRATEGIES_VERSION = 3
+_STRATEGIES_VERSION = 4
 SEED_FILE = Path(__file__).with_name("seed_strategies.json")
 
 _SNAPSHOT_SCHEMA = {
@@ -50,6 +52,72 @@ _SNAPSHOT_SCHEMA = {
 
 def extension_root(data_dir: Path) -> Path:
     return Path(data_dir) / "user_data" / "extensions" / "auction_surge"
+
+
+def _taxonomy_entries(tax_dir: Path, kind: str) -> list[tuple[date, Path]]:
+    pat = re.compile(rf"^{re.escape(kind)}_(\d{{4}}-\d{{2}}-\d{{2}})\.parquet$")
+    try:
+        names = os.listdir(tax_dir)
+    except OSError:
+        return []
+    out: list[tuple[date, Path]] = []
+    for n in names:
+        m = pat.match(n)
+        if not m:
+            continue
+        try:
+            d = date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        out.append((d, tax_dir / n))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def archive_taxonomy_file(
+    data_dir: Path, kind: str, source_path: Path, target_date: date,
+) -> Path | None:
+    """按 SHA256 内容去重归档行业/概念表; 仅在 target_date >= 已有最新归档且内容变化时写入。"""
+    if not source_path.is_file():
+        return None
+    tax_dir = extension_root(data_dir) / "taxonomy"
+    entries = _taxonomy_entries(tax_dir, kind)
+    if entries and target_date < entries[-1][0]:
+        return None  # 查看历史日期时不以当前表覆盖历史归档
+    try:
+        payload = source_path.read_bytes()
+    except OSError:
+        return None
+    digest = hashlib.sha256(payload).hexdigest()
+    index_path = tax_dir / "index.json"
+    raw_idx = _read_json(index_path)
+    idx: dict[str, Any] = dict(raw_idx) if isinstance(raw_idx, dict) else {}
+    prev = idx.get(kind) if isinstance(idx.get(kind), dict) else {}
+    if prev.get("sha256") == digest and prev.get("date"):
+        prev_path = tax_dir / f"{kind}_{prev['date']}.parquet"
+        if prev_path.is_file():
+            return prev_path
+    dest = tax_dir / f"{kind}_{target_date.isoformat()}.parquet"
+    try:
+        _atomic_write_bytes(dest, payload)
+        idx[kind] = {"sha256": digest, "date": target_date.isoformat()}
+        _atomic_write_json(index_path, idx)
+    except OSError:
+        return None
+    return dest
+
+
+def resolve_taxonomy_file(
+    data_dir: Path, kind: str, source_path: Path, as_of: date | None = None,
+) -> Path:
+    """按目标日期解析应读取的行业/概念表: 优先 <= as_of 的最近归档, 无则回退当前源表。"""
+    if as_of is not None:
+        tax_dir = extension_root(data_dir) / "taxonomy"
+        entries = _taxonomy_entries(tax_dir, kind)
+        matched = [p for d, p in entries if d <= as_of]
+        if matched:
+            return matched[-1]
+    return source_path
 
 
 def _atomic_write_bytes(path: Path, payload: bytes) -> None:
@@ -107,7 +175,7 @@ class AuctionSurgeStore:
 
     # ------------------------------------------------------------ strategies
     def _seed_strategies(self) -> list[dict[str, Any]]:
-        """首次初始化: 分享包自带的种子策略优先, 否则用新版 5 套实证预设。"""
+        """首次初始化: 分享包自带的种子策略优先, 否则用新版 6 套实证预设。"""
         seed = _read_json(SEED_FILE)
         items = seed.get("items") if isinstance(seed, dict) else None
         out: list[dict[str, Any]] = []
