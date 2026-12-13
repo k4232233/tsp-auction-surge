@@ -1,4 +1,4 @@
-"""TSP 本地日K/行业/概念双轨增强、12项盘前信号打标、市场环境汇总与近1年历史回测。
+"""TSP 本地日K/行业/概念双轨增强、13项盘前信号打标、市场环境汇总与近1年历史回测。
 
 零额外网络请求: 直接读取 TSP 数据目录下的:
 - ``kline_daily_enriched/date=YYYY-MM-DD/*.parquet`` (历史形态/换手/连板/5日均量)
@@ -45,6 +45,7 @@ _CONCEPT_NOISE_KW: tuple[str, ...] = (
 BACKTEST_SUPPORTED_FIELDS = frozenset({
     "thscode", "ticker", "name",
     "auction_price", "auction_pct", "pre_close_price", "open_price", "float_market_cap",
+    "mkt_red_ratio", "prev_lu_open_prem",
     "industry", "ind_open_avg", "ind_open_median", "ind_rel_open", "rel_ind_open",
     "ind_rel_median", "rel_ind_median",
     "ind_strong_n", "ind_red_ratio", "ind_strong_ratio", "ind_near_limit_ratio",
@@ -52,9 +53,9 @@ BACKTEST_SUPPORTED_FIELDS = frozenset({
     "rel_concept_open", "concept_rel_median", "rel_concept_median",
     "concept_mean_rel_open", "concept_strong_n",
     "concept_red_ratio", "concept_strong_ratio", "concept_near_limit_ratio",
-    "prev_pct", "ret_3d", "ret_5d", "ret_20d", "ma20_bias",
+    "prev_pct", "ret_3d", "ret_5d", "ret_10d", "ret_20d", "ma20_bias", "ma5_ma20_spread",
     "prev_turnover", "prev_amp", "prev_close_pos", "prev_amount",
-    "prev_limit_ups", "prev2_limit_ups", "lu_20d",
+    "prev_limit_ups", "prev2_limit_ups", "touch_lu_10d", "lu_20d",
     "alpha_score", "signal_tags",
 })
 
@@ -63,13 +64,14 @@ SIGNAL_ORDER: tuple[str, ...] = (
     "连板加速",
     "断板反包",
     "竞价弱转强",
+    "大单抢筹",
+    "放量点火",
     "强势补涨",
-    "涨停回踩",
-    "强阳洗盘",
-    "主线共振",
     "竞价强转弱",
-    "追高警示",
+    "大单压盘",
     "核按钮风险",
+    "高位破位",
+    "追高警示",
     "爆量分歧",
 )
 
@@ -121,6 +123,27 @@ def _limit_pct(thscode: str, name: str = "") -> float:
     return 10.0
 
 
+def _ohlc_limit_ratio_expr(sym_col: str = "symbol") -> pl.Expr:
+    """按板块代码返回用于 OHLC 触板/封板判定的涨幅阈值 (小数制, 非 ST 口径)。"""
+    tk = pl.col(sym_col).str.split(".").list.first()
+    return (
+        pl.when(
+            pl.col(sym_col).str.ends_with(".BJ")
+            | tk.str.starts_with("4")
+            | tk.str.starts_with("8")
+            | tk.str.starts_with("92")
+        )
+        .then(0.295)
+        .when(
+            tk.str.starts_with("30")
+            | tk.str.starts_with("688")
+            | tk.str.starts_with("689")
+        )
+        .then(0.195)
+        .otherwise(0.095)
+    )
+
+
 def _sector_stats(
     raw_pcts: list[float],
     clip_pcts: list[float],
@@ -170,7 +193,7 @@ def _sector_rank_key(name: str, st: dict[str, Any]) -> tuple[float, float, float
 # ------------------------------------------------------------------ 信号与评分
 
 def compute_signals(row: dict[str, Any]) -> list[dict[str, str]]:
-    """计算单只标的命中的全部信号标签 (12项规则独立判定, 不互斥)。"""
+    """计算单只标的命中的全部信号标签 (13项规则独立判定, 不互斥: 7 机会 + 6 风控)。"""
     sigs: list[dict[str, str]] = []
     ap = _finite(row.get("auction_pct"))
     if ap is None:
@@ -178,19 +201,17 @@ def compute_signals(row: dict[str, Any]) -> list[dict[str, str]]:
 
     prev_lu = int(_finite(row.get("prev_limit_ups")) or 0)
     prev2_lu = int(_finite(row.get("prev2_limit_ups")) or 0)
-    lu_20d = int(_finite(row.get("lu_20d")) or 0)
     prev_pct = _finite(row.get("prev_pct"))
     prev_to = _finite(row.get("prev_turnover"))
     prev_amp = _finite(row.get("prev_amp"))
-    prev_cpos = _finite(row.get("prev_close_pos"))
     ret_20d = _finite(row.get("ret_20d"))
+    ma20_bias = _finite(row.get("ma20_bias"))
     ind_rel = _finite(row.get("ind_rel_open"))
     rel_ind = _finite(row.get("rel_ind_open"))
-    ind_sn = int(_finite(row.get("ind_strong_n")) or 0)
     gn_rel = _finite(row.get("concept_rel_open"))
     rel_gn = _finite(row.get("rel_concept_open"))
-    gn_mean_rel = _finite(row.get("concept_mean_rel_open"))
-    gn_sn = int(_finite(row.get("concept_strong_n")) or 0)
+    auction_amt = _finite(row.get("auction_amount"))
+    calc_vr = _finite(row.get("calc_vol_ratio"))
     unmatched = _finite(row.get("auction_unmatched"))
     unmatched_amt = _finite(row.get("unmatched_amount"))
     delta = _finite(row.get("auction_delta_pct"))
@@ -198,7 +219,7 @@ def compute_signals(row: dict[str, Any]) -> list[dict[str, str]]:
 
     is_s2w = delta is not None and delta <= -1.0
 
-    # ---- 8 个机会信号 ----
+    # ---- 7 个机会信号 ----
     if (
         prev_lu == 1
         and 0.0 <= ap <= 5.5
@@ -228,6 +249,22 @@ def compute_signals(row: dict[str, Any]) -> list[dict[str, str]]:
     if delta is not None and delta >= 1.0 and mult is not None and mult >= 1.5 and ap >= -1.0:
         sigs.append({"label": "竞价弱转强", "kind": "opp", "tone": "cyan"})
 
+    if (
+        unmatched_amt is not None and unmatched_amt >= 5_000_000.0
+        and auction_amt is not None and auction_amt >= 3_000_000.0
+        and -1.0 <= ap < 8.5
+        and not is_s2w
+    ):
+        sigs.append({"label": "大单抢筹", "kind": "opp", "tone": "cyan"})
+
+    if (
+        calc_vr is not None and calc_vr >= 10.0
+        and auction_amt is not None and auction_amt >= 5_000_000.0
+        and 0.0 <= ap < 8.5
+        and not is_s2w
+    ):
+        sigs.append({"label": "放量点火", "kind": "opp", "tone": "violet"})
+
     ind_dip = ind_rel is not None and ind_rel >= 0.3 and rel_ind is not None and rel_ind <= -1.0
     gn_dip = gn_rel is not None and gn_rel >= 0.3 and rel_gn is not None and rel_gn <= -1.0
     if (
@@ -238,42 +275,12 @@ def compute_signals(row: dict[str, Any]) -> list[dict[str, str]]:
     ):
         sigs.append({"label": "强势补涨", "kind": "opp", "tone": "mint"})
 
-    if (
-        lu_20d >= 1
-        and prev_lu == 0
-        and (
-            (rel_ind is not None and rel_ind <= -0.5)
-            or (rel_gn is not None and rel_gn <= -0.5)
-        )
-        and -3.5 <= ap <= 0.0
-        and prev_to is not None and prev_to <= 8.0
-        and prev_amp is not None and prev_amp <= 7.0
-    ):
-        sigs.append({"label": "涨停回踩", "kind": "opp", "tone": "mint"})
-
-    if (
-        prev_pct is not None and 2.5 <= prev_pct <= 7.5
-        and prev_cpos is not None and prev_cpos >= 0.65
-        and prev_to is not None and prev_to <= 8.0
-        and (
-            (ind_rel is not None and ind_rel >= 0.0)
-            or (gn_mean_rel is not None and gn_mean_rel >= 0.0)
-        )
-        and -3.0 <= ap <= 0.0
-    ):
-        sigs.append({"label": "强阳洗盘", "kind": "opp", "tone": "mint"})
-
-    ind_main = ind_sn >= 3 and ind_rel is not None and ind_rel >= 0.5
-    gn_main = gn_sn >= 3 and gn_rel is not None and gn_rel >= 0.6
-    if (ind_main or gn_main) and ap >= 0.5:
-        sigs.append({"label": "主线共振", "kind": "opp", "tone": "violet"})
-
-    # ---- 4 个风控警示 ----
+    # ---- 6 个风控警示 ----
     if is_s2w:
         sigs.append({"label": "竞价强转弱", "kind": "risk", "tone": "danger"})
 
-    if ap >= 5.0 or (ret_20d is not None and ret_20d >= 40.0):
-        sigs.append({"label": "追高警示", "kind": "risk", "tone": "warn"})
+    if unmatched_amt is not None and unmatched_amt <= -5_000_000.0:
+        sigs.append({"label": "大单压盘", "kind": "risk", "tone": "danger"})
 
     if (
         (prev_lu >= 1 or (prev_pct is not None and prev_pct >= 5.0))
@@ -283,6 +290,12 @@ def compute_signals(row: dict[str, Any]) -> list[dict[str, str]]:
         )
     ):
         sigs.append({"label": "核按钮风险", "kind": "risk", "tone": "danger"})
+
+    if ret_20d is not None and ret_20d >= 25.0 and ma20_bias is not None and ma20_bias <= 0.0:
+        sigs.append({"label": "高位破位", "kind": "risk", "tone": "warn"})
+
+    if ap >= 5.0 or (ret_20d is not None and ret_20d >= 40.0):
+        sigs.append({"label": "追高警示", "kind": "risk", "tone": "warn"})
 
     if prev_to is not None and prev_to >= 15.0 and prev_amp is not None and prev_amp >= 10.0:
         sigs.append({"label": "爆量分歧", "kind": "risk", "tone": "warn"})
@@ -527,13 +540,16 @@ class LocalEnricher:
                 .agg(pl.col("volume").tail(5).mean().alias("vol_ma5"))
             )
             # 对每个标的聚合至 target_date 之前最近一日 (零前视)
+            lim_ratio = _ohlc_limit_ratio_expr("symbol")
             feat = (
                 df.with_columns([
                     pl.col("close").shift(1).over("symbol").alias("c_prev1"),
                     pl.col("close").shift(3).over("symbol").alias("c_prev3"),
                     pl.col("close").shift(5).over("symbol").alias("c_prev5"),
+                    pl.col("close").shift(10).over("symbol").alias("c_prev10"),
                     pl.col("close").shift(20).over("symbol").alias("c_prev20"),
                     pl.col("consecutive_limit_ups").shift(1).over("symbol").alias("prev2_lu"),
+                    pl.col("close").rolling_mean(5, min_samples=5).over("symbol").alias("ma5"),
                     pl.col("close").rolling_mean(20, min_samples=5).over("symbol").alias("ma20"),
                     (pl.col("consecutive_limit_ups") >= 1)
                     .cast(pl.Int32)
@@ -541,6 +557,24 @@ class LocalEnricher:
                     .over("symbol")
                     .alias("lu_20d"),
                 ])
+                .with_columns([
+                    (
+                        ((pl.col("high") / pl.col("c_prev1") - 1.0) >= lim_ratio)
+                        .fill_null(False)
+                        .cast(pl.Int32)
+                    ).alias("_day_touch_lu"),
+                    (
+                        ((pl.col("close") / pl.col("c_prev1") - 1.0) >= lim_ratio)
+                        .fill_null(False)
+                        .cast(pl.Int32)
+                    ).alias("_day_seal_lu"),
+                ])
+                .with_columns(
+                    pl.col("_day_touch_lu")
+                    .rolling_sum(10, min_samples=1)
+                    .over("symbol")
+                    .alias("touch_lu_10d"),
+                )
                 .group_by("symbol")
                 .tail(1)
                 .join(vol_ma5_df, on="symbol", how="left")
@@ -554,7 +588,9 @@ class LocalEnricher:
                 c1 = _finite(r.get("c_prev1"))
                 c3 = _finite(r.get("c_prev3"))
                 c5 = _finite(r.get("c_prev5"))
+                c10 = _finite(r.get("c_prev10"))
                 c20 = _finite(r.get("c_prev20"))
+                ma5 = _finite(r.get("ma5"))
                 ma20 = _finite(r.get("ma20"))
                 cpos = (
                     (c - lo) / (h - lo)
@@ -571,8 +607,10 @@ class LocalEnricher:
                     "prev_pct": _chg(c1),
                     "ret_3d": _chg(c3),
                     "ret_5d": _chg(c5),
+                    "ret_10d": _chg(c10),
                     "ret_20d": _chg(c20),
                     "ma20_bias": _chg(ma20),
+                    "ma5_ma20_spread": _chg(ma20, ma5),
                     "prev_turnover": _round_opt(_finite(r.get("turnover_rate")), 2),
                     "prev_amp": (
                         _round_opt(((h - lo) / c) * 100.0, 2)
@@ -583,8 +621,10 @@ class LocalEnricher:
                     "prev_amount": _finite(r.get("amount")),
                     "prev_limit_ups": float(int(_finite(r.get("consecutive_limit_ups")) or 0)),
                     "prev2_limit_ups": float(int(_finite(r.get("prev2_lu")) or 0)),
+                    "touch_lu_10d": float(int(_finite(r.get("touch_lu_10d")) or 0)),
                     "lu_20d": float(int(_finite(r.get("lu_20d")) or 0)),
                     "_vol_ma5": _finite(r.get("vol_ma5")),
+                    "_prev_seal_lu": bool(r.get("_day_seal_lu") == 1),
                 }
         except Exception as exc:  # noqa: BLE001
             logger.warning("auction_surge: 读取历史日K增强特征失败: %s", exc)
@@ -623,6 +663,7 @@ class LocalEnricher:
         # 用于计算市场/行业/概念 9:25 截面统计的有效股 (沪深主板+双创, 剔除 ST/北交所/零成交)
         mkt_pcts: list[float] = []
         mkt_clip_pcts: list[float] = []
+        prev_lu_pcts: list[float] = []
         ind_raw_pcts: dict[str, list[float]] = {}
         ind_clip_pcts: dict[str, list[float]] = {}
         ind_strong: dict[str, int] = {}
@@ -693,6 +734,10 @@ class LocalEnricher:
                 is_near = ap >= 0.8 * _limit_pct(sym, name)
                 mkt_pcts.append(ap)
                 mkt_clip_pcts.append(ap_clip)
+                if kf is not None and (
+                    kf.get("_prev_seal_lu") or (kf.get("prev_limit_ups") or 0) >= 1
+                ):
+                    prev_lu_pcts.append(ap)
                 if ind:
                     ind_raw_pcts.setdefault(ind, []).append(ap)
                     ind_clip_pcts.setdefault(ind, []).append(ap_clip)
@@ -720,6 +765,10 @@ class LocalEnricher:
             round(sum(1 for x in mkt_pcts if x >= 1.5) / len(mkt_pcts) * 100.0, 1)
             if mkt_pcts else None
         )
+        prev_lu_open_prem = (
+            _round_opt(sum(prev_lu_pcts) / len(prev_lu_pcts), 2)
+            if prev_lu_pcts else None
+        )
 
         ind_stats: dict[str, dict[str, Any]] = {}
         gn_stats: dict[str, dict[str, Any]] = {}
@@ -745,12 +794,14 @@ class LocalEnricher:
                     mkt_med,
                 )
 
-        # 4) 回填行业与概念截面字段、计算信号标签与综合分
+        # 4) 回填全市场情绪、行业与概念截面字段、计算信号标签与综合分
         mkt_sig_counts: dict[str, int] = {}
         for r in enriched:
             sym = str(r.get("thscode") or "").upper()
             ind = r.get("industry") or ""
             ap = _finite(r.get("auction_pct"))
+            r["mkt_red_ratio"] = red_ratio
+            r["prev_lu_open_prem"] = prev_lu_open_prem
             st = ind_stats.get(ind)
             if st is not None:
                 ind_avg = st["clip_avg"]
@@ -877,6 +928,7 @@ class LocalEnricher:
             "avg_pct": _round_opt(mkt_avg, 2),
             "red_ratio": red_ratio,
             "strong_ratio": strong_ratio,
+            "prev_lu_open_prem": prev_lu_open_prem,
             "total_stocks": len(mkt_pcts),
             "top_industries": top_industries,
             "top_concepts": top_concepts,
@@ -915,7 +967,7 @@ class LocalEnricher:
             .collect()
         )
 
-        # 合并股票名称与流通股本
+        # 合并股票名称与流通股本 (若 instruments 缺失深市股票, 用 ext_hy_ths 名称兜底防漏滤 ST)
         inst_path = self.data_dir / "instruments" / "instruments.parquet"
         if inst_path.is_file():
             inst = (
@@ -938,7 +990,36 @@ class LocalEnricher:
             df = df.with_columns(pl.lit("").alias("industry"))
         df = df.with_columns(pl.col("industry").fill_null(""))
 
+        # 补齐 instruments 缺失的股票简称 (如深市 *ST 标的)
+        hy_src = resolve_taxonomy_file(
+            self.data_dir, "hy", self.data_dir / "ext_data" / "ext_hy_ths" / "part.parquet", None,
+        )
+        if hy_src.is_file():
+            try:
+                hy_raw = pl.read_parquet(hy_src)
+                sc = "symbol" if "symbol" in hy_raw.columns else "股票代码"
+                nc = next((c for c in ("股票简称", "name", "名称") if c in hy_raw.columns), None)
+                if sc in hy_raw.columns and nc is not None:
+                    nm_df = (
+                        hy_raw.select([
+                            pl.col(sc).cast(pl.Utf8).str.strip_chars().str.to_uppercase().alias("symbol"),
+                            pl.col(nc).cast(pl.Utf8).str.strip_chars().alias("_hy_name"),
+                        ])
+                        .filter(pl.col("symbol").is_not_null() & (pl.col("symbol") != ""))
+                        .unique(subset=["symbol"])
+                    )
+                    df = df.join(nm_df, on="symbol", how="left").with_columns(
+                        pl.when(pl.col("name").is_not_null() & (pl.col("name") != ""))
+                        .then(pl.col("name"))
+                        .otherwise(pl.col("_hy_name").fill_null(""))
+                        .alias("name"),
+                    ).drop("_hy_name")
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("auction_surge: 回测补充同花顺简称失败: %s", exc)
+        df = df.with_columns(pl.col("name").fill_null(""))
+
         # 严格前视隔离的特征计算
+        lim_ratio_expr = _ohlc_limit_ratio_expr("symbol")
         df = df.with_columns([
             pl.col("close").shift(1).over("symbol").alias("pre_close_price"),
             pl.col("high").shift(1).over("symbol").alias("prev_high"),
@@ -958,12 +1039,32 @@ class LocalEnricher:
             pl.col("close").shift(2).over("symbol").alias("c2"),
             pl.col("close").shift(4).over("symbol").alias("c4"),
             pl.col("close").shift(6).over("symbol").alias("c6"),
+            pl.col("close").shift(11).over("symbol").alias("c11"),
             pl.col("close").shift(21).over("symbol").alias("c21"),
-            pl.col("close").shift(1).rolling_mean(20).over("symbol").alias("ma20"),
+            pl.col("close").shift(1).rolling_mean(5, min_samples=5).over("symbol").alias("ma5"),
+            pl.col("close").shift(1).rolling_mean(20, min_samples=5).over("symbol").alias("ma20"),
             pl.col("date").shift(-1).over("symbol").alias("next_date"),
             pl.col("volume").shift(-1).over("symbol").alias("next_vol"),
             pl.col("close").shift(-1).over("symbol").alias("next_close"),
             pl.col("high").shift(-1).over("symbol").alias("next_high"),
+        ]).with_columns([
+            (
+                ((pl.col("high") / pl.col("pre_close_price") - 1.0) >= lim_ratio_expr)
+                .fill_null(False)
+                .cast(pl.Float64)
+            ).alias("_day_touch_lu"),
+            (
+                ((pl.col("close") / pl.col("pre_close_price") - 1.0) >= lim_ratio_expr)
+                .fill_null(False)
+                .cast(pl.Float64)
+            ).alias("_day_seal_lu"),
+        ]).with_columns([
+            pl.col("_day_touch_lu")
+            .shift(1)
+            .rolling_sum(10, min_samples=1)
+            .over("symbol")
+            .alias("touch_lu_10d"),
+            pl.col("_day_seal_lu").shift(1).over("symbol").alias("_prev_seal_lu"),
         ])
 
         all_dates = sorted(df["date"].unique().to_list())
@@ -992,9 +1093,21 @@ class LocalEnricher:
             ((pl.col("pre_close_price") / pl.col("c2") - 1.0) * 100.0).alias("prev_pct"),
             ((pl.col("pre_close_price") / pl.col("c4") - 1.0) * 100.0).alias("ret_3d"),
             ((pl.col("pre_close_price") / pl.col("c6") - 1.0) * 100.0).alias("ret_5d"),
+            ((pl.col("pre_close_price") / pl.col("c11") - 1.0) * 100.0).alias("ret_10d"),
             ((pl.col("pre_close_price") / pl.col("c21") - 1.0) * 100.0).alias("ret_20d"),
             ((pl.col("pre_close_price") / pl.col("ma20") - 1.0) * 100.0).alias("ma20_bias"),
-            (pl.col("pre_close_price") * pl.col("float_shares")).alias("float_market_cap"),
+            ((pl.col("ma5") / pl.col("ma20") - 1.0) * 100.0).alias("ma5_ma20_spread"),
+            (
+                pl.when(pl.col("float_shares").is_not_null() & (pl.col("float_shares") > 0))
+                .then(pl.col("pre_close_price") * pl.col("float_shares"))
+                .when(
+                    pl.col("prev_amount").is_not_null()
+                    & pl.col("prev_turnover").is_not_null()
+                    & (pl.col("prev_turnover") > 0)
+                )
+                .then(pl.col("prev_amount") / (pl.col("prev_turnover") / 100.0))
+                .otherwise(None)
+            ).alias("float_market_cap"),
             (
                 ((pl.col("prev_high") - pl.col("prev_low")) / pl.col("pre_close_price")) * 100.0
             ).alias("prev_amp"),
@@ -1064,6 +1177,14 @@ class LocalEnricher:
         mkt_agg = normal.group_by("date").agg([
             pl.col("_ap_clip").mean().alias("_mkt_open_avg"),
             pl.col("auction_pct").median().alias("_mkt_med"),
+            ((pl.col("auction_pct") > 0).mean() * 100.0).round(1).alias("mkt_red_ratio"),
+            (
+                pl.col("auction_pct")
+                .filter((pl.col("_prev_seal_lu") == 1.0) | (pl.col("prev_limit_ups") >= 1.0))
+                .mean()
+                .round(2)
+                .alias("prev_lu_open_prem")
+            ),
             pl.col("t0").mean().alias("_mkt_t0"),
             pl.col("total").mean().alias("_mkt_tot"),
         ])
@@ -1272,27 +1393,14 @@ class LocalEnricher:
                     & (pl.col("prev_amp") <= 6.0)
                 ).then(pl.lit("强势补涨,")).otherwise(pl.lit("")),
                 pl.when(
-                    (pl.col("lu_20d") >= 1)
-                    & (pl.col("prev_limit_ups") == 0)
-                    & ((pl.col("rel_ind_open") <= -0.5) | (pl.col("rel_concept_open") <= -0.5))
-                    & pl.col("auction_pct").is_between(-3.5, 0.0)
-                    & (pl.col("prev_turnover") <= 8.0)
-                    & (pl.col("prev_amp") <= 7.0)
-                ).then(pl.lit("涨停回踩,")).otherwise(pl.lit("")),
+                    (pl.col("ret_20d") >= 25.0) & (pl.col("ma20_bias") <= 0.0)
+                ).then(pl.lit("高位破位,")).otherwise(pl.lit("")),
                 pl.when(
-                    pl.col("prev_pct").is_between(2.5, 7.5)
-                    & (pl.col("prev_close_pos") >= 0.65)
-                    & (pl.col("prev_turnover") <= 8.0)
-                    & ((pl.col("ind_rel_open") >= 0.0) | (pl.col("concept_mean_rel_open") >= 0.0))
-                    & pl.col("auction_pct").is_between(-3.0, 0.0)
-                ).then(pl.lit("强阳洗盘,")).otherwise(pl.lit("")),
+                    (pl.col("auction_pct") >= 5.0) | (pl.col("ret_20d") >= 40.0)
+                ).then(pl.lit("追高警示,")).otherwise(pl.lit("")),
                 pl.when(
-                    (
-                        ((pl.col("ind_strong_n") >= 3) & (pl.col("ind_rel_open") >= 0.5))
-                        | ((pl.col("concept_strong_n") >= 3) & (pl.col("concept_rel_open") >= 0.6))
-                    )
-                    & (pl.col("auction_pct") >= 0.5)
-                ).then(pl.lit("主线共振,")).otherwise(pl.lit("")),
+                    (pl.col("prev_turnover") >= 15.0) & (pl.col("prev_amp") >= 10.0)
+                ).then(pl.lit("爆量分歧,")).otherwise(pl.lit("")),
             ]).str.strip_chars_end(",").alias("signal_tags"),
         ])
 

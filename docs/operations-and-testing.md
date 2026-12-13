@@ -93,14 +93,14 @@ pnpm build
 
 ### 3.2 现有自动化测试覆盖矩阵
 
-**基于测试源码清点**（`tests/test_auction_surge.py` 36 项 + `frontend/src/*.test.*` 16 项）：
+**基于测试源码清点**（`tests/test_auction_surge.py` 38 项 + `frontend/src/*.test.*` 16 项）：
 
 | 测试模块 | 覆盖的核心行为 | 位置 |
 |---|---|---|
-| 策略引擎与单位 | 6 套预设校验（含 V2 `preset_v2_median_dip`）、基础过滤（ST/双创/北交/停牌/市值）、`between` 闭区间与空值不匹配、文本运算符与非法输入报错、fuyao 实测单位核对、金额万元缩放、排序空值置底与 5600 行性能 | `tests/test_auction_surge.py` L187–320 |
+| 策略引擎与单位 | 8 套预设校验（含 V2 `preset_v2_median_dip` 与双龙头预设 `preset_dragon_dip`/`preset_dragon_surge`）、基础过滤（ST/双创/北交/停牌/市值）、`between` 闭区间与空值不匹配、文本运算符与非法输入报错、fuyao 实测单位核对、金额万元缩放、排序空值置底与 5600 行性能 | `tests/test_auction_surge.py` L187–345 |
 | 抓取与扫描器 | 正股代码过滤、`1002` 坏代码二分隔离与重试、部分批次失败记录、等待 `ready`/`final` 状态、超时放弃、旧日期等待与跳过、扫描互斥锁、9:20 基线采集与演变计算 | `tests/test_auction_surge.py` L314–490, L857–875 |
 | 收益与调度 | T+0 相对竞价价换算、`combine` 总盈亏、盘中实时→待定→冻结流转、10s 缓存与非今日记录丢弃、日 K 收盘兜底（含冻结缺股补齐）、日历与跨工作日 fail-closed、定时调度与节假日/晚启动跳过 | `tests/test_auction_surge.py` L491–668, L876–898 |
-| 增强、信号与回测 | 12 项非互斥信号与 9:20 演变、概念噪声清洗 + `±5%` 截尾均值 + 双轨共振评分、`POST /strategies/backtest` 本地日 K 向量化回测 | `tests/test_auction_surge.py` L804–828, L899–1000+ |
+| 增强、信号与回测 | 13 项非互斥信号（7 机会 + 6 风控）与 9:20 演变、概念噪声清洗 + `±5%` 截尾均值 + V2 多维板块热度与归档、5 个情绪/龙头字段实盘回测对齐与深市 `ext_hy_ths`/换手兜底、`POST /strategies/backtest` 本地日 K 向量化回测 | `tests/test_auction_surge.py` L836–1275 |
 | API、迁移与分享包 | 路由命名空间检查、策略 CRUD/settings、正式出票 vs 快照重算与 CSV 导出、扫描状态/409 冲突、v1 策略自动迁移（保留自定义）、分享包生成与安装初始化 | `tests/test_auction_surge.py` L669–803, L829–856 |
 | 前端 Page Pack 与页面 | Page Pack v1 契约、`ctx.api.extensionRequest` 桥接与旧宿主报错、样式注入与卸载清理、百分比/空值格式化、表格渲染与个股详情触发、策略切换与重算标签、日历选择器、部分失败告警、空状态、搜索与快排、情绪条/多信号筛选/列定制/回测弹窗、万元换算 | `frontend/src/extension.test.tsx`、`Page.test.tsx`、`StrategyEditor.test.ts` |
 

@@ -1,23 +1,23 @@
 # 核心算法、盘前信号、评分模型与回测口径说明
 
-> **文档目的**：面向策略研发、量化复核与系统维护人员，精确记录当前实现（v1.2.0）中的字段口径、数学公式、截面统计、12 项非互斥盘前信号、`alpha_score` 综合评分、策略引擎、T+0/T+1 盈亏及 Polars 本地历史回测逻辑。所有公式、阈值、边界与舍入方式均以源码直接核验为准。
+> **文档目的**：面向策略研发、量化复核与系统维护人员，精确记录当前实现（v1.2.0）中的字段口径、数学公式、截面统计、13 项非互斥盘前信号、`alpha_score` 综合评分、策略引擎、T+0/T+1 盈亏及 Polars 本地历史回测逻辑。所有公式、阈值、边界与舍入方式均以源码直接核验为准。
 
 ---
 
 ## 1. 字段体系与数值口径
 
-**当前实现**（`backend/fields.py` L16–147）：字段元数据表（`ALL_FIELDS`）共注册 **58 个可筛选/导出字段**（6 个文本字段 + 52 个数值字段），运行时每条出票记录还会额外附加 `signals`（徽章对象列表）、`rank`、`t0`、`t1`、`total` 等非注册展示字段。注册字段按来源分为四类：
+**当前实现**（`backend/fields.py` L16–152）：字段元数据表（`ALL_FIELDS`）共注册 **63 个可筛选/导出字段**（6 个文本字段 + 57 个数值字段），运行时每条出票记录还会额外附加 `signals`（徽章对象列表）、`rank`、`t0`、`t1`、`total` 等非注册展示字段。注册字段按来源分为四类：
 
 | 分类 | 数量 | 持久化位置 | 说明 |
 |---|---:|---|---|
 | `SNAPSHOT_FIELDS`（快照原始字段） | 15 | `snapshots/<date>.parquet` | fuyao 接口原样入库，非有限值（`NaN`/`Inf`/`None`/`bool`）统一转为 `None` |
 | `DERIVED_FIELDS`（派生字段） | 1 | `snapshots/<date>.parquet` | `unmatched_amount`（未匹配金额） |
 | `BASELINE_FIELDS`（9:20 基线演变） | 4 | `snapshots/<date>.parquet` | `auction_pct_920`、`auction_amount_920`、`auction_delta_pct`、`auction_amt_mult` |
-| `ENRICHED_FIELDS`（本地增强字段） | 38 | 不落盘快照 Parquet；**随正式出票写入 `picks/<date>.json`** | 同花顺行业/概念双轨截面（含 V2 收缩中位/中位相对强弱/折溢价/红盘/强势/涨停共振 12 字段）、历史日 K 形态、`calc_vol_ratio`、`alpha_score`、`signal_tags`（读取正式出票时以 `picks` 内值为准，仅旧记录缺失 `signals`/`signal_tags`/`alpha_score` 时由当日增强快照补齐，`service.py` L111–134） |
+| `ENRICHED_FIELDS`（本地增强字段） | 43 | 不落盘快照 Parquet；**随正式出票写入 `picks/<date>.json`** | 全市场 9:25 情绪门控（`mkt_red_ratio`、`prev_lu_open_prem`）、同花顺行业/概念双轨截面（含 V2 收缩中位/广度/涨停共振 12 字段）、历史日 K 形态与龙头动量/触板（含 `ret_10d`、`ma5_ma20_spread`、`touch_lu_10d`）、`calc_vol_ratio`、`alpha_score`、`signal_tags` |
 
-### 1.1 全量 58 字段与前端展示列速查表
+### 1.1 全量 63 字段与前端展示列速查表
 
-> 说明：前端表格固定显示左侧「`#`」「`标的`（名称 + 板块标 + 代码 + 信号徽章）」与右侧「`T+0` / `T+1` / `总盈亏`」；中间提供 **33 个可开关列**（其中 **9 列默认展示**，持久化键 `tsp-as-visible-cols-v4`），其余字段用于策略筛选、排序、悬停提示或 CSV 导出（`backend/fields.py` L17–105、`frontend/src/Page.tsx` L149–189）。
+> 说明：前端表格固定显示左侧「`#`」「`标的`（名称 + 板块标 + 代码 + 信号徽章）」与右侧「`T+0` / `T+1` / `总盈亏`」；中间提供 **38 个可开关列**（其中 **9 列默认展示**，持久化键 `tsp-as-visible-cols-v4`），其余字段用于策略筛选、排序、悬停提示或 CSV 导出（`backend/fields.py`、`frontend/src/Page.tsx`）。
 
 | 字段名 | 前端列名（展示状态） | 含义 | 来源 | 存储 / 输入单位 |
 |---|---|---|---|---|
@@ -41,6 +41,8 @@
 | `auction_amount_920` | —（仅策略/CSV） | 09:20:10 不可撤单初始阶段竞价额 | fuyao 9:20 `stage=live` | 元 / **万元**（`×10000`） |
 | `auction_delta_pct` | **9:20→9:25（默认）** | 不可撤单阶段竞价涨幅演变，`auction_pct - auction_pct_920`（悬停看放量倍数） | 本扩展计算（9:20 vs 9:25） | `%` / `%` |
 | `auction_amt_mult` | 9:20→9:25 悬停提示 | 尾盘竞价放量倍数，`auction_amount / auction_amount_920` | 本扩展计算（9:20 vs 9:25） | 倍 / 倍 |
+| `mkt_red_ratio` | 大盘红盘率（可选隐藏） | 当日 9:25 全市场有效股 `auction_pct > 0` 占比（全局同值，供右侧策略情绪门控） | 本扩展截面计算 | `%` / `%` |
+| `prev_lu_open_prem` | 昨板今溢价（可选隐藏） | 昨日涨停股在今日 9:25 的平均竞价涨幅（全局同值，OHLC 封板口径兜底） | 本扩展截面计算（fuyao + 日 K） | `%` / `%` |
 | `industry` | 所属行业（可选隐藏） | 同花顺所属行业（表格展示一级名，悬停看全称） | TSP 本地 `ext_hy_ths` | 文本 / 文本 |
 | `ind_open_avg` | —（仅策略/CSV） | 所属行业 9:25 有效股截尾（`±5%`）竞价涨幅均值 | 本扩展截面计算 | `%` / `%` |
 | `ind_open_median` | 行业收缩中位（可选隐藏） | 所属行业小样本贝叶斯收缩后的标准中位数竞价涨幅（$k=8$） | 本扩展 V2 截面计算 | `%` / `%` |
@@ -67,18 +69,21 @@
 | `prev_pct` | **昨涨 / 板（默认）** | 前一交易日涨跌幅（与 `prev_limit_ups` 合并展示） | 本扩展计算（`kline_daily_enriched`） | `%` / `%` |
 | `ret_3d` | —（仅策略/CSV） | 截至昨日的近 3 日累计涨幅 | 本扩展计算（`kline_daily_enriched`） | `%` / `%` |
 | `ret_5d` | —（仅策略/CSV） | 截至昨日的近 5 日累计涨幅 | 本扩展计算（`kline_daily_enriched`） | `%` / `%` |
+| `ret_10d` | 10日涨幅（可选隐藏） | 截至昨日的近 10 日累计涨幅 | 本扩展计算（`kline_daily_enriched`） | `%` / `%` |
 | `ret_20d` | —（仅策略/CSV） | 截至昨日的近 20 日累计涨幅 | 本扩展计算（`kline_daily_enriched`） | `%` / `%` |
 | `ma20_bias` | —（仅策略/CSV） | 昨日收盘价相对 20 日均线偏离度 | 本扩展计算（`kline_daily_enriched`） | `%` / `%` |
+| `ma5_ma20_spread` | MA5/20差（可选隐藏） | `(昨MA5 / 昨MA20 - 1) × 100`，`> 0` 即 `MA5 > MA20` 多头排列 | 本扩展计算（`kline_daily_enriched`） | `%` / `%` |
 | `prev_turnover` | 昨换手（可选隐藏） | 昨日换手率 | TSP 本地 `kline_daily_enriched` | `%` / `%` |
 | `prev_amp` | —（仅策略/CSV） | 昨日振幅，`((昨高 - 昨低) / 昨收) × 100` | 本扩展计算（`kline_daily_enriched`） | `%` / `%` |
 | `prev_close_pos` | —（仅策略/CSV） | 昨日收盘在全天高低区间的位置，`(昨收 - 昨低) / (昨高 - 昨低)` | 本扩展计算（`kline_daily_enriched`） | 无量纲（`0~1`） |
 | `prev_amount` | —（仅策略/CSV） | 昨日全天成交额 | TSP 本地 `kline_daily_enriched` | 元 / **万元**（`×10000`） |
 | `prev_limit_ups` | **昨涨 / 板（合并徽章）** | 昨日连续涨停板数（`>0` 时在「昨涨 / 板」旁显示 `N板`） | TSP 本地 `kline_daily_enriched` | 板 / 板 |
 | `prev2_limit_ups` | —（仅策略/CSV） | 前一交易日之前一日（T-2）连续涨停板数 | TSP 本地 `kline_daily_enriched` | 板 / 板 |
+| `touch_lu_10d` | 10日触板（可选隐藏） | 近 10 个交易日内盘中最高价触及或封住涨停板次数（主板 `≥9.5%`、双创 `≥19.5%`，OHLC 独立计算防空值） | 本扩展计算（`kline_daily_enriched`） | 次 / 次 |
 | `lu_20d` | —（仅策略/CSV） | 截至昨日的近 20 日涨停次数累计 | 本扩展计算（`kline_daily_enriched`） | 次 / 次 |
 | `calc_vol_ratio` | **竞价量比（默认）** | `auction_volume × 240 / 前5有效日均量`（前端展示 `Nx`，`≥10x` 高亮） | 本扩展计算（fuyao + 日 K） | 倍 / 倍 |
 | `alpha_score` | **综合分（默认）** | 行业+概念双共振、折溢价、筹码、流动性与盘口承接启发式评分（`10~98`，前端取整） | 本扩展评分模型 | 分 / 分 |
-| `signal_tags` | 标的列徽章（固定展示） | 命中的 12 项盘前信号逗号串（表格行内风控置顶，最多直接显示 3 个并折叠 `+N`） | 本扩展 12 项信号规则 | 文本 / 文本 |
+| `signal_tags` | 标的列徽章（固定展示） | 命中的 13 项盘前信号逗号串（表格行内风控置顶，最多直接显示 3 个并折叠 `+N`） | 本扩展 13 项信号规则 | 文本 / 文本 |
 
 > **测试覆盖**：`tests/test_auction_surge.py` — `test_units_match_real_fuyao_sample`、`test_field_meta_money_inputs_in_wan_prices_unscaled`；`frontend/src/StrategyEditor.test.ts` — `shows money conditions in 万元 and stores them in 元`。
 
@@ -109,16 +114,19 @@
 |---|---|---|---|---|
 | `prev_pct` | $(C_0 / C_{-1} - 1) \times 100$ | `%`，`round(..., 2)` | $C_0$ 或 $C_{-1}$ 非正/缺失时 `None` | `enrich.py` L436, L469–475 |
 | `ret_3d` | $(C_0 / C_{-3} - 1) \times 100$ | `%`，`round(..., 2)` | 同上 | `enrich.py` L437, L476 |
-| `ret_5d` | $(C_0 / C_{-5} - 1) \times 100$ | `%`，`round(..., 2)` | 同上 | `enrich.py` L438, L477 |
-| `ret_20d` | $(C_0 / C_{-20} - 1) \times 100$ | `%`，`round(..., 2)` | 同上 | `enrich.py` L439, L478 |
-| `ma20_bias` | $(C_0 / \text{MA20} - 1) \times 100$ | `%`，`round(..., 2)` | `MA20` 使用 `rolling_mean(20, min_samples=5)` | `enrich.py` L441, L479 |
+| `ret_5d` | $(C_0 / C_{-5} - 1) \times 100$ | `%`，`round(..., 2)` | 同上 | `enrich.py` `load_kline_features` |
+| `ret_10d` | $(C_0 / C_{-10} - 1) \times 100$ | `%`，`round(..., 2)` | 同上 | `enrich.py` `load_kline_features` |
+| `ret_20d` | $(C_0 / C_{-20} - 1) \times 100$ | `%`，`round(..., 2)` | 同上 | `enrich.py` `load_kline_features` |
+| `ma20_bias` | $(C_0 / \text{MA20} - 1) \times 100$ | `%`，`round(..., 2)` | `MA20` 使用 `rolling_mean(20, min_samples=5)` | `enrich.py` `load_kline_features` |
+| `ma5_ma20_spread` | $(\text{MA5} / \text{MA20} - 1) \times 100$ | `%`，`round(..., 2)` | `MA5` 使用 `rolling_mean(5, min_samples=5)`，`> 0` 即 `MA5 > MA20` 多头排列 | `enrich.py` `load_kline_features` |
 | `prev_turnover` | `turnover_rate` | `%`，`round(..., 2)` | 缺失为 `None` | `enrich.py` L480 |
 | `prev_amp` | $((H_0 - L_0) / C_0) \times 100$ | `%`，`round(..., 2)` | 注意分母为昨日收盘价 $C_0$（非前日收盘）；$C_0 \le 0$ 时 `None` | `enrich.py` L481–485 |
 | `prev_close_pos` | $(C_0 - L_0) / (H_0 - L_0)$ | `[0, 1]`，`round(..., 3)` | 当 $H_0 \le L_0$（如一字板）或价格缺失时**默认 `0.5`** | `enrich.py` L463–467, L486 |
 | `prev_amount` | `amount` | 元（原值不舍入） | 缺失为 `None` | `enrich.py` L487 |
 | `prev_limit_ups` | `consecutive_limit_ups` | 板（整数转 float） | 缺失按 `0.0` | `enrich.py` L488 |
-| `prev2_limit_ups` | `shift(1)` 后的 `consecutive_limit_ups` | 板（整数转 float） | 缺失按 `0.0` | `enrich.py` L440, L489 |
-| `lu_20d` | 近 20 日内 `consecutive_limit_ups >= 1` 的天数累计 | 次（整数转 float） | `rolling_sum(20, min_samples=1)`，缺失按 `0.0` | `enrich.py` L442–446, L490 |
+| `prev2_limit_ups` | `shift(1)` 后的 `consecutive_limit_ups` | 板（整数转 float） | 缺失按 `0.0` | `enrich.py` `load_kline_features` |
+| `touch_lu_10d` | 近 10 日内日内最高价触及涨停（$(H_t / C_{t-1} - 1) \ge L_{\text{ratio}}$）的次数 | 次（整数转 float） | 由 OHLC 直接计算（主板 `0.095`、双创 `0.195`、北交 `0.295`），`rolling_sum(10, min_samples=1)`，缺失按 `0.0` | `enrich.py` `load_kline_features` |
+| `lu_20d` | 近 20 日内 `consecutive_limit_ups >= 1` 的天数累计 | 次（整数转 float） | `rolling_sum(20, min_samples=1)`，缺失按 `0.0` | `enrich.py` `load_kline_features` |
 
 ### 2.3 竞价量比（`calc_vol_ratio`）
 
@@ -163,8 +171,9 @@ $$\text{ap\_clip} = \max(-5.0,\ \min(5.0,\ \text{auction\_pct}))$$
   - `mkt_clip_avg`：全部有效股 `ap_clip` 的算术均值（用于 V1 行业/概念相对大盘强弱）。
   - `summary.avg_pct`：全部有效股未截尾 `auction_pct` 均值（保留 2 位小数）。
   - `summary.med_pct`：全部有效股未截尾 `auction_pct` 的**标准中位数**（偶数样本取中间两数平均；保留 2 位小数）。
-  - `summary.red_ratio`：`round(count(auction_pct > 0) / total * 100.0, 1)`（红盘率，`%`）。
+  - `summary.red_ratio`：`round(count(auction_pct > 0) / total * 100.0, 1)`（红盘率，`%`；同步回填至每行 `mkt_red_ratio`）。
   - `summary.strong_ratio`：`round(count(auction_pct >= 1.5) / total * 100.0, 1)`（强势率，`%`）。
+  - `summary.prev_lu_open_prem`：昨日封涨停个股（由日 K OHLC 封板或 `prev_limit_ups >= 1` 判定）今日 9:25 `auction_pct` 算术均值（2 位小数；同步回填至每行 `prev_lu_open_prem`）。
 - **行业与概念多维截面统计（V1 截尾 + V2 多维强度并行）**：
   - `ind_stats` 对所有含至少 1 只有效股的行业均计算（领涨行业 Top 3 要求 `>= 5` 只）；概念统一要求当日有效股 `>= 5` 只。
   - **V1 兼容字段**（保留 2 位小数）：`ind_open_avg` / `concept_open_avg`（`ap_clip` 均值）、`ind_rel_open` / `concept_rel_open`（相对 `mkt_clip_avg`）、`rel_ind_open` / `rel_concept_open`（个股未截尾 `auction_pct` 减板块截尾均值）、`concept_mean_rel_open`（命中概念 `clip_rel` 均值）、`ind_strong_n` / `concept_strong_n`（`auction_pct >= 1.5` 家数）。
@@ -178,33 +187,34 @@ $$\text{ap\_clip} = \max(-5.0,\ \min(5.0,\ \text{auction\_pct}))$$
       $$\text{heat}_g = M_{g,\text{adj}} + w_g \times \Big(0.02 \times \text{strong\_ratio}_g + \mathbb{I}(\text{near\_limit\_n}_g \ge 2) \times 0.05 \times \text{near\_limit\_ratio}_g\Big)$$
       并列时依次按 `strong_ratio` → `red_ratio` → `near_limit_ratio` 降序、**名称字典序升序**决胜（实盘与回测完全一致）。
 - **回填范围与领涨 Top 3**：
-  - 截面回填、12 项信号及 `alpha_score` 计算循环遍历**全市场所有行**（包括未参与截面统计的 ST、北交所与零成交标的）。
+  - 截面回填、13 项信号及 `alpha_score` 计算循环遍历**全市场所有行**（包括未参与截面统计的 ST、北交所与零成交标的）。
   - 领涨行业/概念 Top 3 按 `heat_g` 排序，输出含 `raw_avg`（真实原始均值）、`median`（收缩中位）、`med_raw`、`red_ratio`、`strong_ratio`、`near_limit_n`、`near_limit_ratio`、`heat` 等完整多维指标（前端芯片优先展示 `raw_avg` 并于悬停提示展示多维详情）。领涨行业按行业全名分组，展示名取一级名 `split("-", 1)[0]`。
 
 ---
 
-## 4. 12 项非互斥盘前信号规则
+## 4. 13 项非互斥盘前信号规则
 
-**当前实现**（`backend/enrich.py` L54–67, L92–210）：
+**当前实现**（`backend/enrich.py` `SIGNAL_ORDER` 与 `compute_signals`）：
 
-所有 12 项规则**独立判定、互不互斥（all-match）**；当 `auction_pct` 为 `None` 时直接返回空列表。结果写入 `row["signals"]`（对象列表）及 `row["signal_tags"]`（逗号拼接字符串）。前端表格展示时将 `kind="risk"` 排在前面，最多直接显示 3 个，其余折叠为 `+N`（`Page.tsx` L289–295, L1352–1396）。全市场情绪条中 `market_summary.signals` 仅统计 `auction_pct` 非空、`auction_volume > 0`、非 ST、非北交所的股票（含沪深主板与双创；与 §3.2 截面有效股相比，此处**不检查 `auction_price > 0`**，`enrich.py` L676–685）。
+所有 13 项规则（**7 机会 + 6 风控**）**独立判定、互不互斥（all-match）**；当 `auction_pct` 为 `None` 时直接返回空列表。结果写入 `row["signals"]`（对象列表）及 `row["signal_tags"]`（逗号拼接字符串）。前端表格展示时将 `kind="risk"` 排在前面，最多直接显示 3 个，其余折叠为 `+N`。全市场情绪条中 `market_summary.signals` 仅统计 `auction_pct` 非空、`auction_volume > 0`、非 ST、非北交所的股票（含沪深主板与双创）。
 
 先定义公共布尔变量：`is_s2w = (auction_delta_pct is not None) and (auction_delta_pct <= -1.0)`。
 
-| 序号 | 信号名称 | 类别 (`kind`/`tone`) | 触发条件（除显式标注 `∨` 的括号分组外均为 AND；`a <= x <= b` 为闭区间，`<`/`>` 为开区间） | 缺失值行为 | 源码行号 |
-|---:|---|---|---|---|---|
-| 1 | **首板弱转强** | `opp` / `pink` | `prev_limit_ups == 1` ∧ `0.0 <= auction_pct <= 5.5` ∧ `2.0 <= prev_turnover <= 18.0` ∧ (`ret_20d is None` ∨ `ret_20d < 35.0`) ∧ `not is_s2w` | `prev_turnover` 缺失则不触发；`ret_20d` 或 9:20 基线缺失时允许触发 | `enrich.py` L122–129 |
-| 2 | **连板加速** | `opp` / `pink` | `prev_limit_ups >= 2` ∧ `1.0 <= auction_pct <= 7.5` ∧ (`auction_unmatched is None` ∨ `auction_unmatched > 0`) ∧ `not is_s2w` | `auction_unmatched` 或 9:20 基线缺失时允许触发 | `enrich.py` L131–137 |
-| 3 | **断板反包** | `opp` / `violet` | `prev2_limit_ups >= 1` ∧ `prev_limit_ups == 0` ∧ `-6.0 <= prev_pct <= 2.0` ∧ `auction_pct >= 0.5` ∧ `not is_s2w` | `prev_pct` 缺失则不触发 | `enrich.py` L139–146 |
-| 4 | **竞价弱转强** | `opp` / `cyan` | `auction_delta_pct >= 1.0` ∧ `auction_amt_mult >= 1.5` ∧ `auction_pct >= -1.0` | **必须有 9:20 基线**（`delta` 与 `mult` 均非空） | `enrich.py` L148–149 |
-| 5 | **强势补涨** | `opp` / `mint` | (`ind_rel_open >= 0.3` ∧ `rel_ind_open <= -1.0`) ∨ (`concept_rel_open >= 0.3` ∧ `rel_concept_open <= -1.0`)，且 `-3.5 <= auction_pct <= 0.5` ∧ `prev_turnover <= 6.0` ∧ `prev_amp <= 6.0` | 行业与概念至少一条达标；`prev_turnover`、`prev_amp` 不可缺 | `enrich.py` L151–159 |
-| 6 | **涨停回踩** | `opp` / `mint` | `lu_20d >= 1` ∧ `prev_limit_ups == 0` ∧ (`rel_ind_open <= -0.5` ∨ `rel_concept_open <= -0.5`) ∧ `-3.5 <= auction_pct <= 0.0` ∧ `prev_turnover <= 8.0` ∧ `prev_amp <= 7.0` | 行业或概念折价满足其一即可；昨换手、昨振幅不可缺 | `enrich.py` L161–172 |
-| 7 | **强阳洗盘** | `opp` / `mint` | `2.5 <= prev_pct <= 7.5` ∧ `prev_close_pos >= 0.65` ∧ `prev_turnover <= 8.0` ∧ (`ind_rel_open >= 0.0` ∨ `concept_mean_rel_open >= 0.0`) ∧ `-3.0 <= auction_pct <= 0.0` | 行业相对大盘或概念综合强弱满足其一即可 | `enrich.py` L174–184 |
-| 8 | **主线共振** | `opp` / `violet` | (`ind_strong_n >= 3` ∧ `ind_rel_open >= 0.5`) ∨ (`concept_strong_n >= 3` ∧ `concept_rel_open >= 0.6`)，且 `auction_pct >= 0.5` | 行业或概念满足其一即可 | `enrich.py` L186–189 |
-| 9 | **竞价强转弱** | `risk` / `danger` | `auction_delta_pct <= -1.0`（即 `is_s2w`） | 无 9:20 基线时不触发 | `enrich.py` L119, L192–193 |
-| 10 | **追高警示** | `risk` / `warn` | `auction_pct >= 5.0` ∨ (`ret_20d is not None` ∧ `ret_20d >= 40.0`) | 仅需满足任一条件 | `enrich.py` L195–196 |
-| 11 | **核按钮风险** | `risk` / `danger` | (`prev_limit_ups >= 1` ∨ `prev_pct >= 5.0`) ∧ (`auction_pct <= -4.0` ∨ (`auction_pct <= -2.0` ∧ `unmatched_amount <= -5_000_000.0`)) | 昨日涨停或大涨 >=5%，且今日大幅低开或 `unmatched_amount <= -500万`（**代码推断**为卖盘压单） | `enrich.py` L198–205 |
-| 12 | **爆量分歧** | `risk` / `warn` | `prev_turnover >= 15.0` ∧ `prev_amp >= 10.0` | 两者均须非空 | `enrich.py` L207–208 |
+| 序号 | 信号名称 | 类别 (`kind`/`tone`) | 触发条件（除显式标注 `∨` 的括号分组外均为 AND；`a <= x <= b` 为闭区间，`<`/`>` 为开区间） | 缺失值行为 |
+|---:|---|---|---|---|
+| 1 | **首板弱转强** | `opp` / `pink` | `prev_limit_ups == 1` ∧ `0.0 <= auction_pct <= 5.5` ∧ `2.0 <= prev_turnover <= 18.0` ∧ (`ret_20d is None` ∨ `ret_20d < 35.0`) ∧ `not is_s2w` | `prev_turnover` 缺失则不触发；`ret_20d` 或 9:20 基线缺失时允许触发 |
+| 2 | **连板加速** | `opp` / `pink` | `prev_limit_ups >= 2` ∧ `1.0 <= auction_pct <= 7.5` ∧ (`auction_unmatched is None` ∨ `auction_unmatched > 0`) ∧ `not is_s2w` | `auction_unmatched` 或 9:20 基线缺失时允许触发 |
+| 3 | **断板反包** | `opp` / `violet` | `prev2_limit_ups >= 1` ∧ `prev_limit_ups == 0` ∧ `-6.0 <= prev_pct <= 2.0` ∧ `auction_pct >= 0.5` ∧ `not is_s2w` | `prev_pct` 缺失则不触发 |
+| 4 | **竞价弱转强** | `opp` / `cyan` | `auction_delta_pct >= 1.0` ∧ `auction_amt_mult >= 1.5` ∧ `auction_pct >= -1.0` | **必须有 9:20 基线**（`delta` 与 `mult` 均非空） |
+| 5 | **大单抢筹** | `opp` / `cyan` | `unmatched_amount >= 5_000_000` ∧ `auction_amount >= 3_000_000` ∧ `-1.0 <= auction_pct < 8.5` ∧ `not is_s2w` | 纯 9:25 盘口信号；缺未匹配额/竞价额不触发，`< 8.5%` 排除一字板 |
+| 6 | **放量点火** | `opp` / `violet` | `calc_vol_ratio >= 10.0` ∧ `auction_amount >= 5_000_000` ∧ `0.0 <= auction_pct < 8.5` ∧ `not is_s2w` | 纯 9:25 盘口信号；要求竞价额 ≥ 500 万滤除小额毛刺量比 |
+| 7 | **强势补涨** | `opp` / `mint` | (`ind_rel_open >= 0.3` ∧ `rel_ind_open <= -1.0`) ∨ (`concept_rel_open >= 0.3` ∧ `rel_concept_open <= -1.0`)，且 `-3.5 <= auction_pct <= 0.5` ∧ `prev_turnover <= 6.0` ∧ `prev_amp <= 6.0` | 行业与概念至少一条达标；`prev_turnover`、`prev_amp` 不可缺 |
+| 8 | **竞价强转弱** | `risk` / `danger` | `auction_delta_pct <= -1.0`（即 `is_s2w`） | 无 9:20 基线时不触发 |
+| 9 | **大单压盘** | `risk` / `danger` | `unmatched_amount <= -5_000_000` | 纯 9:25 盘口风控；未匹配额缺失不触发 |
+| 10 | **核按钮风险** | `risk` / `danger` | (`prev_limit_ups >= 1` ∨ `prev_pct >= 5.0`) ∧ (`auction_pct <= -4.0` ∨ (`auction_pct <= -2.0` ∧ `unmatched_amount <= -5_000_000`)) | 昨日涨停或大涨 ≥5%，且今日大幅低开或大额卖盘未匹配 |
+| 11 | **高位破位** | `risk` / `warn` | `ret_20d >= 25.0` ∧ `ma20_bias <= 0.0` | 两者均须非空（实盘与回测均生效） |
+| 12 | **追高警示** | `risk` / `warn` | `auction_pct >= 5.0` ∨ (`ret_20d is not None` ∧ `ret_20d >= 40.0`) | 仅需满足任一条件（实盘与回测均生效） |
+| 13 | **爆量分歧** | `risk` / `warn` | `prev_turnover >= 15.0` ∧ `prev_amp >= 10.0` | 两者均须非空（实盘与回测均生效） |
 
 ---
 
@@ -243,7 +253,7 @@ $$\text{ap\_clip} = \max(-5.0,\ \min(5.0,\ \text{auction\_pct}))$$
 
 ---
 
-## 6. 策略引擎与 6 套预设策略
+## 6. 策略引擎与 8 套预设策略
 
 ### 6.1 策略编译、运算与排序边界
 
@@ -261,16 +271,18 @@ $$\text{ap\_clip} = \max(-5.0,\ \min(5.0,\ \text{auction\_pct}))$$
   - 文本运算符：`eq`, `ne`, `contains`, `contains_any`（按 `,` / `，` / `|` 切分多关键字，任一命中即 `True`）, `not_contains`, `startswith`, `not_startswith`。非字符串值永远返回 `False`（`strategy.py` L308–328）。
 - **排序与并列规则**（`strategy.py` L375–388）：排序字段非空记录排在前（按 `desc` 升/降序，同值按 `thscode` 字典升序），缺失值排在最底（按 `thscode` 字典升序），随后按 `limit` 截断并赋 `rank = 1..N`。
 
-### 6.2 6 套内置预设策略（v1.2.0）
+### 6.2 8 套内置预设策略（v1.2.0）
 
-**当前实现**（`backend/strategy.py` L44–197）：默认策略 ID 为 `preset_sector_dip`。旧版 3 套预设（`preset_standard`、`preset_relay`、`preset_dip`）记为 `LEGACY_PRESET_IDS`，在 `store.py` 迁移升级（`_STRATEGIES_VERSION = 4`）时自动刷新为以下 6 套（完整保留用户自定义策略）。
+**当前实现**（`backend/strategy.py` L44–253）：默认策略 ID 为 `preset_sector_dip`。旧版 3 套预设（`preset_standard`、`preset_relay`、`preset_dip`）记为 `LEGACY_PRESET_IDS`，在 `store.py` 迁移升级（`_STRATEGIES_VERSION = 5`）时自动刷新为以下 8 套（完整保留用户自定义策略）。
 
-| 策略 ID | 名称 | 基础过滤（均开启去 ST、有效成交、去双创/北交） | 条件明细（全部 AND） | 排序与上限 |
+| 策略 ID | 名称 | 基础过滤（除注明外均开启去 ST、有效成交、去双创/北交） | 条件明细（全部 AND） | 排序与上限 |
 |---|---|---|---|---|
 | `preset_sector_dip`（默认） | 行业+概念双共振低吸 | 流通市值 `30~600 亿` | `ind_rel_open >= 0.2`、`concept_rel_open >= 0.2`、`rel_ind_open <= -0.8`、`auction_pct ∈ [-3.5, 0.5]`、`prev_turnover <= 6.0`、`prev_amp <= 6.0`、`ret_3d >= -3.0`、`prev_amount >= 1 亿` | `rel_concept_open` 升序，限 `8` 只 |
 | `preset_v2_median_dip` | 中位主线广度精选 | 流通市值 `30~600 亿` | `ind_rel_median >= 0.15`、`concept_rel_median >= 0.15`、`concept_red_ratio >= 50.0`、`rel_ind_median <= -0.8`、`auction_pct ∈ [-3.5, 0.5]`、`prev_turnover <= 6.0`、`prev_amp <= 6.0`、`ret_3d >= -3.0`、`prev_amount >= 1 亿` | `rel_concept_median` 升序，限 `8` 只 |
+| `preset_dragon_dip` | 主线真龙多头低吸 | 流通市值 `30~600 亿` | `lu_20d >= 1`、`prev_limit_ups == 0`、`ma20_bias ∈ [0, 20]`、`ind_rel_median >= 0.15`、`concept_rel_median >= 0.15`、`concept_red_ratio >= 50.0`、`rel_ind_median <= -0.6`、`auction_pct ∈ [-3.5, 0.5]`、`prev_turnover <= 8.0`、`prev_amp <= 7.0`、`ret_3d >= -3.0`、`prev_amount >= 1.5 亿` | `rel_concept_median` 升序，限 `6` 只 |
 | `preset_zt_pullback` | 涨停基因分歧承接 | 流通市值 `30~600 亿` | `lu_20d >= 1`、`prev_limit_ups == 0`、`rel_ind_open <= -0.5`、`auction_pct ∈ [-3.5, 0.0]`、`prev_turnover <= 8.0`、`prev_amp <= 7.0`、`prev_amount >= 1 亿` | `rel_concept_open` 升序，限 `8` 只 |
 | `preset_yang_wash` | 强阳洗盘承接 | 流通市值 `30~600 亿` | `prev_pct ∈ [2.5, 7.5]`、`prev_close_pos >= 0.65`、`prev_turnover <= 8.0`、`ind_rel_open >= 0.0`、`auction_pct ∈ [-3.0, 0.0]`、`prev_amount >= 1 亿` | `alpha_score` 降序，限 `8` 只 |
+| `preset_dragon_surge` | 超强龙头·顺风加速 | 去 ST、有效成交、**开放主板+创业板**（`exclude_star_bj=False`，条件排除 `688`/`689`/`.BJ`）、流通市值 `≥ 20 亿` | `mkt_red_ratio >= 55.0`、`prev_lu_open_prem >= 1.0`、`touch_lu_10d >= 1`、`ret_10d ∈ [10, 40]`、`ma5_ma20_spread > 0`、`concept_rel_median >= 0.25`、`concept_red_ratio >= 60.0`、`auction_pct ∈ [0.5, 4.5]`、`prev_amount >= 2 亿`、`ticker` 开头不是 `688`/`689`、`thscode` 不包含 `.BJ` | `alpha_score` 降序，限 `5` 只 |
 | `preset_relay_turn` | 首板弱转强 / 断板反包 | 流通市值 `20~400 亿` | `signal_tags` 包含任一 `首板弱转强,断板反包,连板加速`、`signal_tags` 不包含 `竞价强转弱`、`ret_20d < 35.0`、`prev_amount >= 8000 万` | `alpha_score` 降序，限 `10` 只 |
 | `preset_mainline_surge` | 主线概念强势抢筹 | 流通市值 `20~350 亿` | `concept_rel_open >= 0.3`、`concept_strong_n >= 2`、`auction_pct ∈ [1.0, 5.5]`、`auction_amount >= 500 万`、`auction_yesterday_ratio_pct ∈ [0.8, 12.0]`、`auction_unmatched > 0`、`ret_20d < 30.0` | `alpha_score` 降序，限 `10` 只 |
 
@@ -344,12 +356,12 @@ $$\text{ap\_clip} = \max(-5.0,\ \min(5.0,\ \text{auction\_pct}))$$
 
 | 维度 | 9:25 实盘扫描 | 本地日 K 历史回测 | 影响说明 |
 |---|---|---|---|
-| 竞价价、流通市值与复权口径 | fuyao `auction_price` 与按最新价动态计算的 `float_market_cap` | A 股集合竞价成交价即当日开盘价，故以日 K `open` 近似 `auction_price`；流通市值按 `pre_close_price * float_shares` 估算；日 K 复权口径直接以 TSP 本地 `kline_daily_enriched` 数据为准 | 流通股本取当前 `instruments.parquet` 静态快照，非历史时点股本；本扩展不做二次复权 |
+| 竞价价、流通市值与复权口径 | fuyao `auction_price` 与按最新价动态计算的 `float_market_cap` | A 股集合竞价成交价即当日开盘价，故以日 K `open` 近似 `auction_price`；流通市值优先按 `pre_close_price * float_shares` 计算，缺失 `float_shares`（如本地 `instruments.parquet` 仅含沪市时）自动由 `prev_amount / (prev_turnover / 100)` 兜底；缺失名称由 `ext_hy_ths` `股票简称` 兜底，确保沪深全市场覆盖与深市 ST 过滤 | 兜底流通市值与历史真实流通市值一致；本扩展不做二次复权 |
 | 行业/概念/ST 归属 | 优先读取 `taxonomy/` 当日归档（无历史归档时回退最新本地表） | 使用当前最新 `ext_hy_ths` / `ext_gn_ths` / `instruments.parquet` 关联全历史 | **历史回测仍存在静态标签前视/归属漂移**（实盘重算自启用归档起已消除漂移） |
-| 纯盘口与 9:20 字段 | 全部 58 注册字段生效 | 仅 `BACKTEST_SUPPORTED_FIELDS`（**45** 字段）生效；不支持的 13 个字段条件会被**跳过**并列在 `skipped_fields`，不支持的排序字段自动回退 `alpha_score` 降序 | 跳过的 13 字段：`auction_volume`、`auction_amount`、`auction_unmatched`、`auction_turnover_pct`、`auction_yesterday_ratio_pct`、`auction_volume_ratio`、`last_price`、`unmatched_amount`、`auction_pct_920`、`auction_amount_920`、`auction_delta_pct`、`auction_amt_mult`、`calc_vol_ratio` |
+| 纯盘口与 9:20 字段 | 全部 63 注册字段生效 | 仅 `BACKTEST_SUPPORTED_FIELDS`（**50** 字段）生效；不支持的 13 个字段条件会被**跳过**并列在 `skipped_fields`，不支持的排序字段自动回退 `alpha_score` 降序 | 跳过的 13 字段：`auction_volume`、`auction_amount`、`auction_unmatched`、`auction_turnover_pct`、`auction_yesterday_ratio_pct`、`auction_volume_ratio`、`last_price`、`unmatched_amount`、`auction_pct_920`、`auction_amount_920`、`auction_delta_pct`、`auction_amt_mult`、`calc_vol_ratio` |
 | 排序空值与全量概念回填 | 排序空值置底保留；概念回填全市场所有行；并列按名称字典序升序 | **已对齐**：回测排序改用 `nulls_last=True`；`sym_gn` 改由全量 `df` join `c_stats`；并列按名称字典序升序 | 实盘与回测概念回填及排序空值语义已一致 |
 | `alpha_score` 构成 | 含板块 + 折溢价（无板块时走 `-auction_pct × 2.5` 兜底）+ 筹码 + 流动性保护 + 盘口/9:20 + 风控 `-6` | **仅含板块 + 折溢价 + 筹码**（不含流动性、盘口、9:20、风控扣分，且无行业/概念时直接填 `0.0` 无竞价涨幅兜底） | 无板块归属标的最多相差 12 分；排序靠前标的可能与实盘偏差 |
-| `signal_tags` 构成 | 12 项完整信号（8 机会 + 4 风控）；缺失连板数按 `0` 处理 | **仅生成 7 项机会信号**（无 `竞价弱转强` 与 4 项风控；`首板弱转强`/`连板加速`/`断板反包` 3 项均无 `not is_s2w` 排除，`连板加速` 另外不检 `auction_unmatched > 0`；缺失连板数保留 `null` 不命中） | 依赖 `竞价强转弱` 等风控过滤的条件在回测中不生效 |
+| `signal_tags` 构成 | 13 项完整信号（7 机会 + 6 风控）；缺失连板数按 `0` 处理 | **生成 7 项日 K 可还原信号**（4 机会：`首板弱转强`/`连板加速`/`断板反包`/`强势补涨` + 3 风控：`高位破位`/`追高警示`/`爆量分歧`；不含 9:20 与盘口类信号） | 依赖 `竞价强转弱`/`大单抢筹`/`放量点火`/`大单压盘` 等盘口信号的条件仅在实盘生效 |
 | 滚动窗口、舍入与基础开关 | `ma20` `min_samples=5`、`lu_20d` `min_samples=1`；近 25 分区窗口（停牌 ≥5 天 `ret_20d` 为 `None`）；日 K 与截面先 `round(2/3)` 再判定；`base.valid_trade` 可开关；`/picks` 统计输出**小数** | `ma20`/`lu_20d` 均需满 20 期；加载全年日 K；全程 Float64 不舍入直接判定；面板全局强制 `open/close/volume > 0`（无视 `valid_trade=False`）；回测统计输出**百分数** | 上市不足 20 日新股、停牌股与阈值临界点标的在实盘与回测中可能命中结果不同 |
 | 每日最大出票数 | 策略 `limit` 为 `None` 时不限 | `limit` 为 `None` 时默认截断为 **`15` 只/日**（`L1114`） | 未设上限的自定义策略回测仅统计每日 Top 15 |
 | 交易成本 | 未扣除佣金/印花税/滑点 | 未扣除佣金/印花税/滑点；额外强制过滤 `|auction_pct| <= 8.5%` | 回测收益为毛收益，未计交易费用 |

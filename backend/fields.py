@@ -47,6 +47,8 @@ BASELINE_FIELDS: tuple[tuple[str, str, str, str], ...] = (
 
 # 本地历史日K + 同花顺行业/概念 9:25 截面增强字段 (实时计算, 支持策略筛选与排序)
 ENRICHED_FIELDS: tuple[tuple[str, str, str, str], ...] = (
+    ("mkt_red_ratio", "float", "大盘红盘率", "%"),
+    ("prev_lu_open_prem", "float", "昨涨停今溢价", "%"),
     ("industry", "string", "所属行业", ""),
     ("ind_open_avg", "float", "行业竞价均值", "%"),
     ("ind_open_median", "float", "行业收缩中位", "%"),
@@ -73,14 +75,17 @@ ENRICHED_FIELDS: tuple[tuple[str, str, str, str], ...] = (
     ("prev_pct", "float", "昨日涨幅", "%"),
     ("ret_3d", "float", "近3日涨幅", "%"),
     ("ret_5d", "float", "近5日涨幅", "%"),
+    ("ret_10d", "float", "近10日涨幅", "%"),
     ("ret_20d", "float", "近20日涨幅", "%"),
     ("ma20_bias", "float", "MA20偏离", "%"),
+    ("ma5_ma20_spread", "float", "MA5/MA20强弱", "%"),
     ("prev_turnover", "float", "昨日换手", "%"),
     ("prev_amp", "float", "昨日振幅", "%"),
     ("prev_close_pos", "float", "昨收盘位置", ""),
     ("prev_amount", "float", "昨日成交额", "元"),
     ("prev_limit_ups", "float", "昨连板数", "板"),
     ("prev2_limit_ups", "float", "前日连板数", "板"),
+    ("touch_lu_10d", "float", "近10日触板次", "次"),
     ("lu_20d", "float", "近20日涨停次", "次"),
     ("calc_vol_ratio", "float", "竞价量比", "倍"),
     ("alpha_score", "float", "综合评分", "分"),

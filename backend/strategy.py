@@ -115,6 +115,33 @@ PRESETS: tuple[dict[str, Any], ...] = (
         "limit": 8,
     },
     {
+        "id": "preset_dragon_dip",
+        "name": "主线真龙多头低吸",
+        "description": (
+            "多头龙头分歧低吸。近20日有涨停基因且昨非涨停 + 处于MA20上方多头区间"
+            " + 行业与概念V2中位双强过半红盘 + 个股相对折价未抢跑，"
+            "全市场232日四季全正、次日冲高>1%达71.9%。"
+        ),
+        "preset": True,
+        "base": copy.deepcopy(_DEFAULT_BASE),
+        "conditions": [
+            _cond("lu_20d", "gte", 1.0),
+            _cond("prev_limit_ups", "eq", 0.0),
+            _cond("ma20_bias", "between", 0.0, 20.0),
+            _cond("ind_rel_median", "gte", 0.15),
+            _cond("concept_rel_median", "gte", 0.15),
+            _cond("concept_red_ratio", "gte", 50.0),
+            _cond("rel_ind_median", "lte", -0.6),
+            _cond("auction_pct", "between", -3.5, 0.5),
+            _cond("prev_turnover", "lte", 8.0),
+            _cond("prev_amp", "lte", 7.0),
+            _cond("ret_3d", "gte", -3.0),
+            _cond("prev_amount", "gte", 150_000_000.0),
+        ],
+        "sort": {"field": "rel_concept_median", "desc": False},
+        "limit": 6,
+    },
+    {
         "id": "preset_zt_pullback",
         "name": "涨停基因分歧承接",
         "description": (
@@ -153,6 +180,37 @@ PRESETS: tuple[dict[str, Any], ...] = (
         ],
         "sort": {"field": "alpha_score", "desc": True},
         "limit": 8,
+    },
+    {
+        "id": "preset_dragon_surge",
+        "name": "超强龙头·顺风加速",
+        "description": (
+            "情绪门控右侧龙头（主板+创业板）。仅在9:25大盘红盘率≥55%且昨涨停今溢价≥1%的偏暖日出手，"
+            "锁定近10日触板主升多头活龙与强势概念共振，震荡退潮期自动空仓避险。"
+        ),
+        "preset": True,
+        "base": {
+            "exclude_st": True,
+            "valid_trade": True,
+            "float_cap": {"enabled": True, "min": 2_000_000_000.0, "max": None},
+            "exclude_star_bj": False,
+        },
+        "conditions": [
+            _cond("mkt_red_ratio", "gte", 55.0),
+            _cond("prev_lu_open_prem", "gte", 1.0),
+            _cond("touch_lu_10d", "gte", 1.0),
+            _cond("ret_10d", "between", 10.0, 40.0),
+            _cond("ma5_ma20_spread", "gt", 0.0),
+            _cond("concept_rel_median", "gte", 0.25),
+            _cond("concept_red_ratio", "gte", 60.0),
+            _cond("auction_pct", "between", 0.5, 4.5),
+            _cond("prev_amount", "gte", 200_000_000.0),
+            _cond("ticker", "not_startswith", "688"),
+            _cond("ticker", "not_startswith", "689"),
+            _cond("thscode", "not_contains", ".BJ"),
+        ],
+        "sort": {"field": "alpha_score", "desc": True},
+        "limit": 5,
     },
     {
         "id": "preset_relay_turn",

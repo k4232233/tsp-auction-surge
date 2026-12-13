@@ -41,7 +41,7 @@ from .strategy import (
 
 _DATE_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.(parquet|json)$")
 _SNAPSHOT_CACHE_SIZE = 4
-_STRATEGIES_VERSION = 4
+_STRATEGIES_VERSION = 5
 SEED_FILE = Path(__file__).with_name("seed_strategies.json")
 
 _SNAPSHOT_SCHEMA = {
@@ -175,7 +175,7 @@ class AuctionSurgeStore:
 
     # ------------------------------------------------------------ strategies
     def _seed_strategies(self) -> list[dict[str, Any]]:
-        """首次初始化: 分享包自带的种子策略优先, 否则用新版 6 套实证预设。"""
+        """首次初始化: 分享包自带的种子策略优先, 否则用新版 8 套实证预设。"""
         seed = _read_json(SEED_FILE)
         items = seed.get("items") if isinstance(seed, dict) else None
         out: list[dict[str, Any]] = []

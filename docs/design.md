@@ -4,7 +4,7 @@
 >
 > **专项文档索引**：
 > - 用户视角策略与自定义字段手册（无代码，直接上手）：[user-strategy-guide.md](user-strategy-guide.md)
-> - 算法、评分、12 项信号、预设策略、盈亏口径与历史回测：[algorithms-and-signals.md](algorithms-and-signals.md)
+> - 算法、评分、13 项信号、预设策略、盈亏口径与历史回测：[algorithms-and-signals.md](algorithms-and-signals.md)
 > - HTTP API 契约、数据模型、存储格式与配置说明：[api-and-data.md](api-and-data.md)
 > - 开发、打包、调度运维、测试矩阵与排障手册：[operations-and-testing.md](operations-and-testing.md)
 > - 竞价截面统计 V2 升级方案与 232 日实证定版记录：[sector-strength-v2-plan.md](sector-strength-v2-plan.md)
@@ -21,7 +21,7 @@
 系统在一个交易日内完成以下闭环：
 1. **09:19:30 盘前预热**：错开 9:20 节点提前加载 A 股正股全市场代码表，并预热 TSP 本地历史日 K（`kline_daily_enriched`）、同花顺行业（`ext_hy_ths`）与细分题材概念（`ext_gn_ths`）内存缓存（`backend/scheduler.py` L84–90、`backend/scanner.py` L87–105）。
 2. **09:20:10 不可撤单基线采集**：在 `09:20:10`–`09:21:00` 窗口内拉取 fuyao `stage=live` 快照（过窗不补采，避免以晚间盘口冒充 9:20 基线），记录每只股票 9:20 时的竞价涨幅与竞价额，供 9:25 计算演变指标 `auction_delta_pct` 与 `auction_amt_mult`（`backend/scheduler.py` L92–98、`backend/scanner.py` L107–128）。
-3. **09:25:10 终态扫描与双轨增强出票**：以沪深混合探针轮询 `stage=final` 终态就绪后，16 路并发拉取全市场快照，执行零网络本地增强（行业+概念双轨截面、历史日 K 形态、12 项非互斥盘前信号、`alpha_score` 综合分），按当前选中策略过滤排序并写出正式出票记录，随后异步/顺序落盘全量 Parquet 快照（`backend/scanner.py` L178–300、`backend/enrich.py` L510–733）。
+3. **09:25:10 终态扫描与双轨增强出票**：以沪深混合探针轮询 `stage=final` 终态就绪后，16 路并发拉取全市场快照，执行零网络本地增强（全市场 9:25 情绪门控、行业+概念双轨截面、历史日 K 形态与龙头动量、13 项非互斥盘前信号、`alpha_score` 综合分），按当前选中策略过滤排序并写出正式出票记录，随后异步/顺序落盘全量 Parquet 快照（`backend/scanner.py`、`backend/enrich.py`）。
 4. **盘中实时追踪与 15:05 收盘冻结**：通过 `CoreMarketAccess.get_realtime_stocks()` 实时追踪 T+0 / T+1 / 总盈亏（10 秒缓存），15:05 自动冻结全市场收盘价，历史缺失时以本地 `kline_daily` 日 K 兜底（`backend/performance.py` L100–315）。
 5. **策略编辑、预览、本地回测与分享**：支持结构化多条件策略 CRUD、历史快照毫秒级重算、Polars 向量化 120/232 日样本内外（IS/OOS）历史回测、CSV 导出与一键打包含策略的扩展分享包（`backend/api.py`、`backend/enrich.py` L736–1170、`backend/share.py`）。
 
@@ -109,14 +109,14 @@ flowchart TB
 | 调度器 | `backend/scheduler.py` | 单实例守护线程（SQLite `scheduler.lock` 排他锁），交易日 1s 节拍触发 09:19:30 / 09:20:10 / 09:25:10 / 15:05:00 任务 |
 | 扫描器 | `backend/scanner.py` | 代码表与本地特征预热、9:20 基线采集、终态探针等待、全量拉取→增强→出票→落盘流程及状态机 |
 | 行情客户端 | `backend/fuyao_auction.py` | 复用 fuyao 插件 `FuyaoClient` 访问 `/api/a-share/auction/snapshot`；每批 100 只、16 路并发、超时 5s、错误码 `1002` 二分隔离坏代码 |
-| 增强与回测 | `backend/enrich.py` | 零网络读取 TSP 本地日 K/行业/概念表，计算双轨共振、12 项盘前信号、`alpha_score` 及 Polars 向量化回测 |
-| 字段与策略 | `backend/fields.py`、`backend/strategy.py` | 58 个字段元数据（含 12 个 V2 多维板块强度与中位相对字段）与万元输入缩放、结构化条件校验/编译/排序、6 套实证预设策略（含 V2 中位主线广度精选） |
+| 增强与回测 | `backend/enrich.py` | 零网络读取 TSP 本地日 K/行业/概念表，计算双轨共振、13 项盘前信号、`alpha_score` 及 Polars 向量化回测 |
+| 字段与策略 | `backend/fields.py`、`backend/strategy.py` | 63 个字段元数据（含 12 个 V2 多维板块强度字段与 5 个情绪/龙头字段）与万元输入缩放、结构化条件校验/编译/排序、8 套实证预设策略 |
 | 收益统计 | `backend/performance.py` | T+0 / T+1 / 总盈亏计算、10s 实时行情缓存、15:05 全市场收盘冻结、日 K 兜底及交易日历推断 |
 | 存储层 | `backend/store.py` | `data/user_data/extensions/auction_surge/` 原子读写（`mkstemp` + `os.replace`）、策略 v1→v3 自动迁移、LRU 快照缓存 |
 | 打包与分享 | `backend/share.py`、`scripts/build_package.py` | 运行时导出带当前策略的分享 ZIP；离线构建前端并打发行包（含 TSP 预检） |
 | 前端页面 | `frontend/src/extension.tsx`、`Page.tsx`、`StrategyEditor.tsx`、`CalendarDatePicker.tsx`、`client.ts` | Page Pack v1 挂载（`.tsp-as` 隔离样式）、Kurumi Noir Pro 界面、情绪/领涨/信号快筛、自定义列持久化、策略编辑与回测弹窗 |
 | 宿主桥接副本 | `frontend/src/host/bridge.ts`、`format.ts`、`Modal.tsx`、`PageHeader.tsx` | 宿主 `ctx.api.extensionRequest` / `ctx.ui.openStockPreview` 封装及最小 UI/格式化副本 |
-| 自动化测试 | `tests/test_auction_surge.py`、`frontend/src/*.test.*` | 37 个后端 pytest 用例 + 16 个前端 Vitest 用例 |
+| 自动化测试 | `tests/test_auction_surge.py`、`frontend/src/*.test.*` | 38 个后端 pytest 用例 + 16 个前端 Vitest 用例 |
 
 ---
 
@@ -190,7 +190,7 @@ sequenceDiagram
    - 展示全市场中位涨幅、红盘率、全市场「首板弱转强」与「断板反包」家数、领涨概念 Top 3 与领涨行业 Top 3（点击芯片可切换关键词筛选）。
    - 信号快筛条按当前出票名单中的实际命中情况统计并支持一键过滤；表格行内将风控警示置顶，最多直接显示 3 个信号徽章，超出部分折叠为 `+N`（悬停展示全部，`Page.tsx` L289–295、L1352–1396）。
 4. **自定义列与快捷交互**（`Page.tsx` L133–174、L357–373）：
-   - 共提供 33 个可开关的中间指标列（默认显示 9 列：领涨概念、综合分、竞价涨幅、相对概念、9:20→9:25、竞价额、竞价量比、未匹配额、昨涨/板；其余含 12 个 V2 多维板块强度与中位相对可选列），用户勾选状态持久化在浏览器 `localStorage` 键 `tsp-as-visible-cols-v4`。
+   - 共提供 38 个可开关的中间指标列（默认显示 9 列：领涨概念、综合分、竞价涨幅、相对概念、9:20→9:25、竞价额、竞价量比、未匹配额、昨涨/板；其余含 12 个 V2 多维板块强度与中位相对可选列），用户勾选状态持久化在浏览器 `localStorage` 键 `tsp-as-visible-cols-v4`。
    - 支持快捷排序分段器（默认序 / 综合分 / 竞价涨幅 / 相对概念 / 相对行业 / T+0 / 总盈亏）、`/` 快捷键聚焦搜索框、`Esc` 清空或关闭浮层、点击任意行调用 `ctx.ui.openStockPreview`（旧宿主不支持时静默返回 `false`）。
 5. **策略编辑与内置回测弹窗**（`StrategyEditor.tsx`）：
    - 金额类 5 个字段编辑时按**万元**展示，提交/预览/回测前换算回**元**；基础过滤的流通市值区间按**亿**输入、按**元**存储。

@@ -105,7 +105,12 @@ type SortKey =
   | 'unmatched_amount'
   | 'float_market_cap'
   | 'prev_pct'
+  | 'ret_10d'
+  | 'ma5_ma20_spread'
+  | 'touch_lu_10d'
   | 'prev_turnover'
+  | 'mkt_red_ratio'
+  | 'prev_lu_open_prem'
   | 't0'
   | 't1'
   | 'total'
@@ -137,7 +142,12 @@ type OptionalColKey =
   | 'auction_amount'
   | 'calc_vol_ratio'
   | 'prev_pct'
+  | 'ret_10d'
+  | 'ma5_ma20_spread'
+  | 'touch_lu_10d'
   | 'prev_turnover'
+  | 'mkt_red_ratio'
+  | 'prev_lu_open_prem'
   | 'auction_yesterday_ratio_pct'
   | 'auction_volume_ratio'
   | 'auction_turnover_pct'
@@ -182,7 +192,12 @@ const ALL_MIDDLE_COLS: ColDef[] = [
   { key: 'calc_vol_ratio', label: '竞价量比', sortKey: 'calc_vol_ratio', defaultVisible: true, title: '竞价量(手) × 240 / 前 5 个有效交易日日均成交量(手)' },
   { key: 'unmatched_amount', label: '未匹配额', sortKey: 'unmatched_amount', defaultVisible: true, title: '未匹配量(手) × 100 × 竞价价（正数偏买盘抢筹，负数偏卖盘压单）' },
   { key: 'prev_pct', label: '昨涨 / 板', sortKey: 'prev_pct', defaultVisible: true },
+  { key: 'ret_10d', label: '10日涨幅', sortKey: 'ret_10d', defaultVisible: false, title: '昨收较 10 个交易日前收盘累计涨幅（强动量龙头筛选）' },
+  { key: 'ma5_ma20_spread', label: 'MA5/20差', sortKey: 'ma5_ma20_spread', defaultVisible: false, title: '(昨MA5 / 昨MA20 − 1) × 100%，正值代表 5 日线位于 20 日线上方多头排列' },
+  { key: 'touch_lu_10d', label: '10日触板', sortKey: 'touch_lu_10d', defaultVisible: false, title: '近 10 个交易日盘中触及或封住涨停板次数（由日K OHLC 独立计算，含主板/双创）' },
   { key: 'prev_turnover', label: '昨换手', sortKey: 'prev_turnover', defaultVisible: false },
+  { key: 'mkt_red_ratio', label: '大盘红盘率', sortKey: 'mkt_red_ratio', defaultVisible: false, title: '当日 9:25 全市场有效股竞价红盘占比（可用于右侧策略盘前情绪门控）' },
+  { key: 'prev_lu_open_prem', label: '昨板今溢价', sortKey: 'prev_lu_open_prem', defaultVisible: false, title: '昨日涨停股在今日 9:25 的平均竞价涨幅（短线接力生态温度计）' },
   { key: 'auction_yesterday_ratio_pct', label: '昨比', sortKey: 'auction_yesterday_ratio_pct', defaultVisible: false },
   { key: 'auction_volume_ratio', label: '接口量比', sortKey: 'auction_volume_ratio', defaultVisible: false },
   { key: 'auction_turnover_pct', label: '竞价换手', sortKey: 'auction_turnover_pct', defaultVisible: false },
@@ -210,11 +225,12 @@ function loadVisibleCols(): Set<OptionalColKey> {
 }
 
 const SIGNAL_ORDER = [
-  '首板弱转强', '连板加速', '断板反包', '竞价弱转强',
-  '强势补涨', '涨停回踩', '强阳洗盘', '主线共振',
-  '竞价强转弱', '追高警示', '核按钮风险', '爆量分歧',
+  '首板弱转强', '连板加速', '断板反包', '竞价弱转强', '大单抢筹', '放量点火', '强势补涨',
+  '竞价强转弱', '大单压盘', '核按钮风险', '高位破位', '追高警示', '爆量分歧',
 ]
-const RISK_SIGNALS = new Set(['竞价强转弱', '追高警示', '核按钮风险', '爆量分歧'])
+const RISK_SIGNALS = new Set([
+  '竞价强转弱', '大单压盘', '核按钮风险', '高位破位', '追高警示', '爆量分歧',
+])
 
 const QUICK_SORTS: { key: SortKey; label: string }[] = [
   { key: 'rank', label: '默认序' },
@@ -812,6 +828,28 @@ export function AuctionSurgePage() {
         const v = num(r.prev_turnover)
         return <td key={col.key} className="px-2.5 py-2 text-right">{v == null ? '-' : `${v.toFixed(1)}%`}</td>
       }
+      case 'ret_10d':
+      case 'ma5_ma20_spread':
+      case 'prev_lu_open_prem': {
+        const v = num(r[col.key])
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right ${priceColorClass(v)}`}>
+            {fmtSignedPct(v)}
+          </td>
+        )
+      }
+      case 'touch_lu_10d': {
+        const v = num(r.touch_lu_10d)
+        return (
+          <td key={col.key} className={`px-2.5 py-2 text-right font-medium ${v != null && v >= 1 ? 'text-[#ff8fc6]' : ''}`}>
+            {v == null ? '-' : `${Math.round(v)}次`}
+          </td>
+        )
+      }
+      case 'mkt_red_ratio': {
+        const v = num(r.mkt_red_ratio)
+        return <td key={col.key} className="px-2.5 py-2 text-right">{v == null ? '-' : `${v.toFixed(1)}%`}</td>
+      }
       case 'auction_yesterday_ratio_pct':
         return <td key={col.key} className="px-2.5 py-2 text-right">{fmtRawPct(r.auction_yesterday_ratio_pct)}</td>
       case 'auction_volume_ratio': {
@@ -844,7 +882,7 @@ export function AuctionSurgePage() {
           icon={<KurumiEmblem className="h-10 w-10" />}
           title="竞价异动"
           tag="KURUMI"
-          subtitle="09:20 不可撤单基线 · 09:25:10 终态出票 · 行业+概念双共振与 12 项盘前信号 · T+0 / T+1 收益追踪"
+          subtitle="09:20 不可撤单基线 · 09:25:10 终态出票 · 行业+概念双共振与 13 项盘前信号 · T+0 / T+1 收益追踪"
           status={
             <span className="k-live-pill inline-flex items-center gap-1.5 px-2.5 py-0.5 text-[11px]">
               <span className={pulseCls} />
@@ -1148,6 +1186,7 @@ export function AuctionSurgePage() {
                       isRisk ? 'is-risk' : ''
                     } ${isOn ? 'is-active' : ''}`}
                   >
+                    {isRisk && <span aria-hidden="true" className="text-[10px] leading-none">⚠</span>}
                     <span>{lbl}</span>
                     <span className="k-num rounded-full bg-white/10 px-1.5 text-[10px]">
                       {localSignalCounts[lbl]}
@@ -1479,6 +1518,9 @@ export function AuctionSurgePage() {
                               <div className="mt-0.5 flex flex-wrap items-center gap-1 font-sans">
                                 {shownSigs.map(s => (
                                   <span key={s.label} className={`k-sig-cap k-sig-${s.tone}`}>
+                                    {s.kind === 'risk' && (
+                                      <span aria-hidden="true" className="text-[9px] leading-none">⚠</span>
+                                    )}
                                     {s.label}
                                   </span>
                                 ))}

@@ -81,7 +81,7 @@
     "total": { "n": 5, "win_rate": 0.8, "avg": 0.015 }
   },
   "market_summary": {
-    "med_pct": 0.12, "avg_pct": 0.18, "red_ratio": 58.3, "strong_ratio": 12.4, "total_stocks": 4800,
+    "med_pct": 0.12, "avg_pct": 0.18, "red_ratio": 58.3, "strong_ratio": 12.4, "prev_lu_open_prem": 1.45, "total_stocks": 4800,
     "top_industries": [], "top_concepts": [], "signals": {},
     "has_kline": true, "has_industry": true, "has_concept": true, "has_920": true
   },
@@ -94,7 +94,7 @@
 **当前实现**（`backend/service.py` L23, L186–217）：
 - 最多导出近 1 年（以当前业务日期往前 **`MAX_EXPORT_DAYS = 365`** 个自然日内；即便显式传入更早的 `start` 也会自动截断至近 1 年，对齐 fuyao 交易日历覆盖窗口）。
 - 输出带 UTF-8 BOM（`\ufeff`），便于 Excel 直接打开无乱码。
-- 表头顺序：`日期, 策略, 来源(正式出票/按策略重算), 名次` + `ALL_FIELDS` 全部 58 列（带单位括号） + `T+0(%), T+1(%), 总盈亏(%)`（百分数保留 2 位小数，空值输出 `-`）。
+- 表头顺序：`日期, 策略, 来源(正式出票/按策略重算), 名次` + `ALL_FIELDS` 全部 63 列（带单位括号） + `T+0(%), T+1(%), 总盈亏(%)`（百分数保留 2 位小数，空值输出 `-`）。
 
 ---
 
@@ -107,7 +107,7 @@
 | 文件路径 | 格式 | Schema / 关键字段 | 写入时机与不可变策略 |
 |---|---|---|---|
 | `settings.json` | JSON | `{"auto_enabled": false, "strategy_id": "preset_sector_dip"}` | 修改开关、切换/删除当前策略或策略迁移时更新 |
-| `strategies.json` | JSON | `{"version": 4, "items": [Strategy...]}` | 首次初始化由 `seed_strategies.json`（分享包）优先、再补齐内置 6 套预设；CRUD/重置时更新 |
+| `strategies.json` | JSON | `{"version": 5, "items": [Strategy...]}` | 首次初始化由 `seed_strategies.json`（分享包）优先、再补齐内置 8 套预设；CRUD/重置时更新 |
 | `snapshots/<YYYY-MM-DD>.parquet` | Parquet | `SNAPSHOT_STORAGE_FIELDS` 共 **20 列**（3 `Utf8` + 17 `Float64`，含原始 15 字段 + `unmatched_amount` + 9:20 基线 4 字段） | 9:25 扫描出票后写入；默认**不可变**，已有快照时仅 `force=true` 覆盖 |
 | `snapshots/<YYYY-MM-DD>.meta.json` | JSON | `date`, `timestamp_ms`, `auction_phase`, `data_status`, `collected_at`, `trigger`, `timings`, `counts`, `errors`(最多 5 条), `has_920_baseline` | 与快照同步写入 |
 | `picks/<YYYY-MM-DD>.json` | JSON | `date`, `picked_at`, `trigger`, `strategy`(完整副本), `items`(含 `rank` 与增强字段), `universe`, `rows`, `partial` | 9:25 扫描完成时**先于快照 Parquet 写入**；已有出票时仅 `force=true` 覆盖 |
@@ -116,13 +116,13 @@
 | `taxonomy/{hy,gn}_<YYYY-MM-DD>.parquet` + `index.json` | Parquet / JSON | 同花顺行业/概念表原样副本及最新 SHA256 索引 | 预热/扫描时仅当 `target_date >= 最新归档日` 且源表哈希变更时原子写入；历史重算按 `<= target_date` 匹配最近归档防漂移 |
 | `scheduler.lock` | SQLite | 空锁文件（`BEGIN EXCLUSIVE` 事务锁） | 调度器启动时持有，保证多 worker 仅单进程运行调度（`scheduler.py` L142–148） |
 
-### 3.1 策略版本迁移规则（`version < 4`）
+### 3.1 策略版本迁移规则（`version < 5`）
 
 **当前实现**（`backend/store.py` L44, L199–215）：
-- 当前 `_STRATEGIES_VERSION = 4`（注：`store.py` 顶部 docstring 仍写“v2 自动迁移”，实际代码常量已升至 `4`）。
-- 当读取 `strategies.json` 发现 `version < 4` 时：
+- 当前 `_STRATEGIES_VERSION = 5`。
+- 当读取 `strategies.json` 发现 `version < 5` 时：
   1. 剔除所有 `LEGACY_PRESET_IDS | PRESET_IDS` 中的旧版预设，**完整保留全部用户自定义策略**；
-  2. 追加最新版 6 套实证预设（含新增 V2 预设 `preset_v2_median_dip`「中位主线广度精选」）并写回 `version: 4`；
+  2. 追加最新版 8 套实证预设（含新增 `preset_dragon_dip`「主线真龙多头低吸」与 `preset_dragon_surge`「超强龙头·顺风加速」）并写回 `version: 5`；
   3. 若 `settings.json` 中的 `strategy_id` 指向已退役旧预设（`preset_standard` / `preset_relay` / `preset_dip`），自动切换至 `DEFAULT_STRATEGY_ID`（`preset_sector_dip`）。
 
 ### 3.2 内存缓存清单
@@ -150,7 +150,7 @@
 | `kline_daily_enriched/date=YYYY-MM-DD/*.parquet` | `enrich.py` | `symbol`, `date`, `open`, `high`, `low`, `close`, `volume`, `amount`, `turnover_rate`, `consecutive_limit_ups` | 实盘增强字段置 `None`；回测不足 30 日抛 `ValueError` |
 | `ext_data/ext_hy_ths/part.parquet` | `enrich.py` | `symbol`/`股票代码` 及含 `"行业"` 的首列 | 行业字段置空/`None`，不阻断扫描 |
 | `ext_data/ext_gn_ths/part.parquet` | `enrich.py` | `symbol`/`股票代码` 及含 `"概念"` 的首列 | 概念字段置空/`None`，评分自动回退至纯行业权重 |
-| `instruments/instruments.parquet` | `enrich.py`（仅回测） | `symbol`, `name`, `float_shares` | 名称置空、流通股本置 `None`（启用市值过滤时回测将无命中） |
+| `instruments/instruments.parquet` | `enrich.py`（仅回测） | `symbol`, `name`, `float_shares` | 若缺失文件或不含深市标的，自动用 `ext_hy_ths` `股票简称` 兜底名称、用 `prev_amount / (prev_turnover / 100)` 兜底流通市值 |
 | `kline_daily/date=YYYY-MM-DD/*.parquet` | `performance.py` | `symbol`, `close` | 历史未冻结日无法兜底，状态返回 `missing` |
 
 ### 4.2 配置项与环境变量汇总

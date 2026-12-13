@@ -300,6 +300,9 @@ it('renders market regime, multi-signal filter pills, column customizer, and bac
   expect(container.textContent).toContain('概念中位强弱')
   expect(container.textContent).toContain('相对概念中位')
   expect(container.textContent).toContain('概念涨停共振')
+  expect(container.textContent).toContain('10日触板')
+  expect(container.textContent).toContain('大盘红盘率')
+  expect(container.textContent).toContain('昨板今溢价')
 
   // 点击回测按钮自动触发历史回测并展示结果
   const btBtn = container.querySelector('button[aria-label="历史回测"]') as HTMLButtonElement

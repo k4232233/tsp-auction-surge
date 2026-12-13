@@ -134,6 +134,7 @@ export interface MarketSummary {
   avg_pct: number | null
   red_ratio: number | null
   strong_ratio?: number | null
+  prev_lu_open_prem?: number | null
   total_stocks: number
   top_industries: TopIndustry[]
   top_concepts?: TopConcept[]

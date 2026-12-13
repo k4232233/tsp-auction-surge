@@ -188,8 +188,10 @@ def test_presets_validate_and_match_strategy_table():
     assert [p["id"] for p in PRESETS] == [
         "preset_sector_dip",
         "preset_v2_median_dip",
+        "preset_dragon_dip",
         "preset_zt_pullback",
         "preset_yang_wash",
+        "preset_dragon_surge",
         "preset_relay_turn",
         "preset_mainline_surge",
     ]
@@ -202,6 +204,39 @@ def test_presets_validate_and_match_strategy_table():
     assert {"field": "concept_red_ratio", "op": "gte", "value": 50.0} in v2["conditions"]
     assert {"field": "rel_ind_median", "op": "lte", "value": -0.8} in v2["conditions"]
     assert v2["sort"] == {"field": "rel_concept_median", "desc": False}
+    ddip = preset_by_id("preset_dragon_dip")
+    assert ddip["name"] == "主线真龙多头低吸"
+    assert {"field": "lu_20d", "op": "gte", "value": 1.0} in ddip["conditions"]
+    assert {
+        "field": "ma20_bias", "op": "between", "value": 0.0, "value2": 20.0,
+    } in ddip["conditions"]
+    assert ddip["sort"] == {"field": "rel_concept_median", "desc": False}
+    dsurge = preset_by_id("preset_dragon_surge")
+    assert dsurge["name"] == "超强龙头·顺风加速"
+    assert dsurge["base"]["exclude_star_bj"] is False
+    assert {"field": "mkt_red_ratio", "op": "gte", "value": 55.0} in dsurge["conditions"]
+    assert {"field": "prev_lu_open_prem", "op": "gte", "value": 1.0} in dsurge["conditions"]
+    assert {"field": "touch_lu_10d", "op": "gte", "value": 1.0} in dsurge["conditions"]
+    # 验证顺风龙头允许创业板 (30x), 同时剔除科创 (688/689) 与北交 (.BJ)
+    ds_compiled = compile_strategy(dsurge)
+    ds_base_row = _enriched_item(
+        "300750.SZ",
+        auction_pct=2.0,
+        float_market_cap=5e9,
+        prev_amount=3e8,
+        mkt_red_ratio=62.0,
+        prev_lu_open_prem=2.1,
+        touch_lu_10d=1.0,
+        ret_10d=18.5,
+        ma5_ma20_spread=4.2,
+        concept_rel_median=0.45,
+        concept_red_ratio=70.0,
+    )
+    assert ds_compiled.match(ds_base_row)
+    assert not ds_compiled.match({**ds_base_row, "thscode": "688001.SH", "ticker": "688001"})
+    assert not ds_compiled.match({**ds_base_row, "thscode": "689009.SH", "ticker": "689009"})
+    assert not ds_compiled.match({**ds_base_row, "thscode": "920001.BJ", "ticker": "920001"})
+    assert not ds_compiled.match({**ds_base_row, "mkt_red_ratio": 48.0})
     zt = preset_by_id("preset_zt_pullback")
     assert zt["sort"] == {"field": "rel_concept_open", "desc": False}
     mainline = preset_by_id("preset_mainline_surge")
@@ -699,7 +734,7 @@ def test_setup_registers_only_namespaced_routes():
 
 def test_api_strategy_crud_and_settings(client):
     r = client.get(f"{P}/strategies").json()
-    assert r["current"] == "preset_sector_dip" and len(r["items"]) == 6
+    assert r["current"] == "preset_sector_dip" and len(r["items"]) == 8
     new = client.post(f"{P}/strategies", json={
         "name": "我的", "base": {"valid_trade": True},
         "conditions": [{"field": "auction_pct", "op": "gte", "value": 2}],
@@ -801,8 +836,9 @@ def test_share_package_installs_and_seeds_strategies(tmp_path, monkeypatch):
             items = c.get(f"{P}/strategies").json()["items"]
             assert items[0]["name"] == "我的策略"
             assert {
-                "preset_sector_dip", "preset_v2_median_dip", "preset_zt_pullback",
-                "preset_yang_wash", "preset_relay_turn", "preset_mainline_surge",
+                "preset_sector_dip", "preset_v2_median_dip", "preset_dragon_dip",
+                "preset_zt_pullback", "preset_yang_wash", "preset_dragon_surge",
+                "preset_relay_turn", "preset_mainline_surge",
             } <= {i["id"] for i in items}
             # 已安装形态再「分享扩展包」: 复用已安装页面产物, 版本自动抬高, 能再次通过预检
             shared = c.get(f"{P}/share/package")
@@ -836,7 +872,7 @@ def test_api_scan_status_and_busy(client):
 def test_multi_signals_are_non_exclusive_and_include_920_delta():
     from backend.enrich import compute_signals
 
-    # 同时命中 首板弱转强 + 竞价弱转强 + 主线共振
+    # 同时命中 首板弱转强 + 竞价弱转强 + 大单抢筹 + 放量点火, 且已精简的冗余标签不再触发
     row = _enriched_item(
         "600001.SH",
         auction_pct=2.5,
@@ -845,17 +881,32 @@ def test_multi_signals_are_non_exclusive_and_include_920_delta():
         ret_20d=15.0,
         ind_rel_open=0.8,
         ind_strong_n=4.0,
+        auction_amount=8_000_000.0,
+        unmatched_amount=6_000_000.0,
+        calc_vol_ratio=12.0,
         auction_delta_pct=1.4,
         auction_amt_mult=1.8,
     )
     labels = [s["label"] for s in compute_signals(row)]
-    assert {"首板弱转强", "竞价弱转强", "主线共振"} <= set(labels)
+    assert {"首板弱转强", "竞价弱转强", "大单抢筹", "放量点火"} <= set(labels)
+    assert not ({"主线共振", "涨停回踩", "强阳洗盘"} & set(labels))
 
-    # 竞价强转弱压制首板弱转强并给出风控警示
+    # 竞价强转弱压制首板弱转强/大单抢筹/放量点火并给出风控警示
     dump_row = {**row, "auction_delta_pct": -1.5}
     dump_labels = [s["label"] for s in compute_signals(dump_row)]
     assert "竞价强转弱" in dump_labels
-    assert "首板弱转强" not in dump_labels
+    assert not ({"首板弱转强", "大单抢筹", "放量点火"} & set(dump_labels))
+
+    # 新增风控: 大单压盘 (未匹配 <= -500万) 与 高位破位 (20日 >= 25% 且 MA20偏离 <= 0%)
+    risk_row = _enriched_item(
+        "600002.SH",
+        auction_pct=-1.0,
+        unmatched_amount=-6_000_000.0,
+        ret_20d=28.0,
+        ma20_bias=-0.5,
+    )
+    risk_labels = [s["label"] for s in compute_signals(risk_row)]
+    assert {"大单压盘", "高位破位"} <= set(risk_labels)
 
 
 def test_store_migrates_v1_strategies_preserving_custom(tmp_path):
@@ -884,6 +935,8 @@ def test_store_migrates_v1_strategies_preserving_custom(tmp_path):
     assert "preset_standard" not in ids
     assert "preset_sector_dip" in ids
     assert "preset_v2_median_dip" in ids
+    assert "preset_dragon_dip" in ids
+    assert "preset_dragon_surge" in ids
     assert store.load_settings()["strategy_id"] == "preset_sector_dip"
 
 
@@ -1120,4 +1173,112 @@ def test_phase1_phase2_v2_sector_heat_st_regex_and_taxonomy_archive(tmp_path):
     gn_d0_again = enr.load_concept_map(D0, archive=True)
     assert gn_d1[c_tide[0]] == ("新概念X",)
     assert gn_d0_again[c_tide[0]] == ("BEST芯片",)
+
+
+def test_dragon_fields_live_and_backtest_alignment_plus_sz_fallback(tmp_path):
+    """验证 5 个新增龙头/情绪字段实盘与回测对齐, 及深市缺 instruments 时的兜底。"""
+    import polars as pl
+
+    from backend.enrich import LocalEnricher
+
+    sh_code = "600001.SH"
+    sz_gem = "300001.SZ"
+    sz_st = "000099.SZ"
+    codes = [sh_code, sz_gem, sz_st]
+
+    hy_dir = tmp_path / "ext_data" / "ext_hy_ths"
+    hy_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": codes,
+        "股票简称": ["沪市龙头", "创业龙头", "*ST深市风险"],
+        "所属同花顺行业": ["半导体", "半导体", "半导体"],
+    }).write_parquet(hy_dir / "part.parquet")
+
+    # 故意只在 instruments.parquet 中写沪市 600001.SH, 复现本地缺失深市名称与流通股本场景
+    inst_dir = tmp_path / "instruments"
+    inst_dir.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame({
+        "symbol": [sh_code], "name": ["沪市龙头"], "float_shares": [5e8],
+    }).write_parquet(inst_dir / "instruments.parquet")
+
+    # 构造 35 天历史日K: 第 29 天让 300001.SZ 20cm 封板
+    # (consecutive_limit_ups 置 None 以验证 OHLC 自算)
+    start = date(2026, 9, 1)
+    for step in range(35):
+        d = start + timedelta(days=step)
+        folder = tmp_path / "kline_daily_enriched" / f"date={d.isoformat()}"
+        folder.mkdir(parents=True, exist_ok=True)
+        # 沪市平稳缓涨; 创业龙头前 25 天 10.0, 第 25~28 天逐步走强, 第 29 天(9/30) 20% 封板
+        c_sh = 10.0 + step * 0.05
+        if step < 25:
+            c_gem, h_gem = 10.0, 10.2
+        elif step < 29:
+            c_gem, h_gem = 10.0 + (step - 24) * 0.25, 10.0 + (step - 24) * 0.25 + 0.1
+        elif step == 29:
+            c_gem, h_gem = 13.2, 13.2  # 较前一日 11.0 涨幅 +20% 封板
+        else:
+            c_gem, h_gem = 13.2 + (step - 29) * 0.1, 13.2 + (step - 29) * 0.1 + 0.2
+        pl.DataFrame({
+            "symbol": codes,
+            "date": [d] * 3,
+            "open": [c_sh, 13.2 * 1.02 if step == 30 else c_gem, 5.0],
+            "high": [c_sh + 0.1, h_gem, 5.1],
+            "low": [c_sh - 0.1, c_gem * 0.99, 4.9],
+            "close": [c_sh, c_gem, 5.0],
+            "volume": [100_000.0] * 3,
+            "amount": [300_000_000.0, 300_000_000.0, 100_000_000.0],
+            "turnover_rate": [5.0, 5.0, 2.0],  # 3亿 / 5% = 60亿流通市值
+            "consecutive_limit_ups": [0, None, 0],
+        }).write_parquet(folder / "part.parquet")
+
+    enr = LocalEnricher(tmp_path)
+
+    # 1) 实盘第 30 天 (封板次日): 验证 5 个新增龙头/情绪字段
+    day30 = start + timedelta(days=30)
+    rows_live = [
+        normalize_row(_item(sh_code, name="沪市龙头", auction_pct=-1.0)),
+        normalize_row(_item(sz_gem, name="创业龙头", auction_pct=3.5)),
+        normalize_row(_item(sz_st, name="*ST深市风险", auction_pct=4.0)),
+    ]
+    erows, summary = enr.enrich_rows(rows_live, day30)
+    by_code = {r["thscode"]: r for r in erows}
+    # 有效正常股仅 sh_code(-1.0) 与 sz_gem(+3.5), 剔除 ST -> 红盘率 = 50.0%
+    assert summary["red_ratio"] == pytest.approx(50.0, abs=0.1)
+    assert by_code[sz_gem]["mkt_red_ratio"] == pytest.approx(50.0, abs=0.1)
+    # 昨日封板股仅 sz_gem (OHLC 自算 20cm 封板, 无视 consecutive_limit_ups=None) -> 今溢价 = +3.50%
+    assert summary["prev_lu_open_prem"] == pytest.approx(3.5, abs=0.01)
+    assert by_code[sz_gem]["prev_lu_open_prem"] == pytest.approx(3.5, abs=0.01)
+    assert by_code[sz_gem]["touch_lu_10d"] == 1.0
+    assert by_code[sz_gem]["ret_10d"] == pytest.approx(32.0, abs=0.1)
+    assert by_code[sz_gem]["ma5_ma20_spread"] > 0
+
+    # 2) 回测面板: 深市 sz_gem 兜底流通市值 60亿、sz_st 兜底名称去 ST, 5 个新字段齐全
+    panel = enr._load_backtest_panel()
+    d30_gem = panel.filter((pl.col("thscode") == sz_gem) & (pl.col("date") == day30)).to_dicts()[0]
+    d30_st = panel.filter((pl.col("thscode") == sz_st) & (pl.col("date") == day30)).to_dicts()[0]
+    assert d30_st["name"] == "*ST深市风险"
+    assert d30_gem["name"] == "创业龙头"
+    assert d30_gem["float_market_cap"] == pytest.approx(6_000_000_000.0, rel=1e-3)
+    assert d30_gem["touch_lu_10d"] == 1.0
+    assert d30_gem["ret_10d"] == pytest.approx(32.0, abs=0.1)
+    assert d30_gem["ma5_ma20_spread"] > 0
+    assert d30_gem["prev_lu_open_prem"] == pytest.approx(2.0, abs=0.01)
+
+    # 回测带 exclude_st + float_cap >= 20亿 能命中深市创业龙头, 同时不命中深市 *ST
+    bt = enr.backtest_strategy({
+        "id": "u_sz_check", "name": "深市兜底校验",
+        "base": {
+            "exclude_st": True, "valid_trade": True, "exclude_star_bj": False,
+            "float_cap": {"enabled": True, "min": 2_000_000_000.0, "max": None},
+        },
+        "conditions": [
+            {"field": "touch_lu_10d", "op": "gte", "value": 1.0},
+            {"field": "ret_10d", "op": "gte", "value": 10.0},
+            {"field": "ma5_ma20_spread", "op": "gt", "value": 0.0},
+        ],
+        "sort": {"field": "ret_10d", "desc": True}, "limit": 5,
+    })
+    assert bt["skipped_fields"] == []
+    assert bt["d232"]["picks"] >= 1
+
 
